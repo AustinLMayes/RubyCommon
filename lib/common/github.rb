@@ -30,8 +30,39 @@ module GitHub
       system("gh", *args)
     end
 
+    PR_BASES = {
+      "teamziax/thirdparty-Essentials" => "claude/constellation-port",
+      "teamziax/thirdparty-spark" => "claude/constellation-port",
+      "teamziax/thirdparty-packetevents" => "claude/constellation-port",
+      "teamziax/thirdparty-WorldEdit" => "claude/constellation-port",
+      "teamziax/thirdparty-LuckPerms" => "constellation-worldcraft",
+      "teamziax/thirdparty-GriefPrevention" => "master",
+      "teamziax/thirdparty-Vault" => "master",
+      "teamziax/thirdparty-BlueMap" => "master",
+      "teamziax/thirdparty-ChestShop" => "main",
+      "teamziax/thirdparty-FastAsyncWorldEdit" => "main",
+      "teamziax/thirdparty-DistantHorizons" => "main",
+      "teamziax/tailscale-acls" => "main",
+    }.freeze
+
+    def pr_base(repo = nil, env: true)
+      return ENV["MAIN_BRANCH"] if env && !ENV["MAIN_BRANCH"].to_s.empty?
+
+      repo ||= Git.repo_name_with_org
+      @pr_bases ||= {}
+      @pr_bases[repo] ||= PR_BASES.fetch(repo) do
+        if gh("api", "repos/#{repo}/branches/production", "--silent", stderr: :discard).ok?
+          "production"
+        else
+          name = gh("repo", "view", repo, "--json", "defaultBranchRef", "--jq", ".defaultBranchRef.name", stderr: :discard).out.strip
+          error "Can't tell which branch #{repo} takes PRs on: no production branch and no default branch from gh" if name.empty?
+          name
+        end
+      end
+    end
+
     def make_pr(title, body: " ", base: nil, suffix: "", head: nil, draft: false, repo: nil)
-      base = "production" unless base
+      base ||= pr_base(repo)
       head ||= Git.current_branch
       full_title = "#{title} #{suffix}".strip
       info "Making PR for #{head} based off of #{base} with title #{full_title.inspect}"

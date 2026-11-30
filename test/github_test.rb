@@ -11,12 +11,15 @@ class GitHubTest < Minitest::Test
     @answers = []
     GitHub.instance_variable_set(:@open_pr_numbers, nil)
     GitHub.instance_variable_set(:@github_username, 'me')
+    GitHub.instance_variable_set(:@pr_bases, nil)
+    @main_branch = ENV.delete('MAIN_BRANCH')
   end
 
   def teardown
     Command.runner = nil
     GitHub.instance_variable_set(:@github_username, nil)
     GitHub.instance_variable_set(:@open_pr_numbers, nil)
+    ENV['MAIN_BRANCH'] = @main_branch
   end
 
   def status(ok)
@@ -90,9 +93,41 @@ end
   def test_make_pr_failure_exits_with_the_output
     answer('HTTP 422: head invalid', ok: false)
     out, = capture_io do
-      assert_raises(SystemExit) { GitHub.make_pr('t', head: 'h', repo: 'o/r') }
+      assert_raises(SystemExit) { GitHub.make_pr('t', base: 'main', head: 'h', repo: 'o/r') }
     end
     assert_includes out, 'Failed to create PR: HTTP 422: head invalid'
+  end
+
+  def test_pr_base_takes_main_branch_over_everything
+    ENV['MAIN_BRANCH'] = 'dev'
+    answer
+    assert_equal 'dev', GitHub.pr_base('teamziax/thirdparty-Vault')
+    assert_empty @calls
+  end
+
+  def test_pr_base_reads_the_checked_in_map_without_asking_github
+    answer
+    assert_equal 'claude/constellation-port', GitHub.pr_base('teamziax/thirdparty-Essentials')
+    assert_empty @calls
+  end
+
+  def test_pr_base_is_production_when_the_repo_has_one
+    answer('')
+    assert_equal 'production', GitHub.pr_base('teamziax/cubecraft')
+    assert_equal %w[gh api repos/teamziax/cubecraft/branches/production --silent], @calls[0][0]
+  end
+
+  def test_pr_base_falls_back_to_the_github_default_branch
+    @answers << Command::Result.new('', '', status(false), false)
+    answer("trunk\n")
+    assert_equal 'trunk', GitHub.pr_base('o/r')
+    assert_equal ['gh', 'repo', 'view', 'o/r', '--json', 'defaultBranchRef', '--jq', '.defaultBranchRef.name'], @calls[1][0]
+  end
+
+  def test_make_pr_without_a_base_uses_the_resolved_one
+    answer('{"number": 9}')
+    quietly { GitHub.make_pr('t', head: 'austin/x', repo: 'teamziax/thirdparty-LuckPerms') }
+    assert_includes @calls[0][0], 'base=constellation-worldcraft'
   end
 
   def test_get_pr_number_asks_the_given_repo_and_discards_stderr
