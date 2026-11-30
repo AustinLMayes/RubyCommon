@@ -261,10 +261,12 @@ module Linear
       res["issue"]
     end
 
-    def add_comment(identifier, markdown)
+    def add_comment(identifier, markdown, parent_id: nil)
       issue = get(identifier)
       raise Error, "Issue not found: #{identifier}" if issue.nil?
-      data = Linear.query(<<~GQL, { input: { issueId: issue["id"], body: markdown } })
+      input = { issueId: issue["id"], body: markdown }
+      input[:parentId] = parent_id if parent_id
+      data = Linear.query(<<~GQL, { input: input })
         mutation($input: CommentCreateInput!) {
           commentCreate(input: $input) { success comment { id } }
         }
