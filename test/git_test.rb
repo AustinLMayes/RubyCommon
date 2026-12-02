@@ -292,4 +292,10 @@ end
 
     assert_equal %w[Owner Owner/Repo], in_repo { [Git.repo_org, Git.repo_name_with_org] }
   end
+
+  def test_repo_name_keeps_a_git_inside_the_name
+    sh(@repo, 'git', 'remote', 'add', 'origin', 'git@github.com:Owner/owner.github.io.git')
+
+    assert_equal 'Owner/owner.github.io', in_repo { Git.repo_name_with_org }
+  end
 end

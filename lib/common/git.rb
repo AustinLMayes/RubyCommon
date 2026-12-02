@@ -119,7 +119,7 @@ module Git
     end
 
     def repo_name_with_org
-      capture("config", "--get", "remote.origin.url").strip.split(":").last.split("/")[0..1].join("/").gsub(".git", "")
+      capture("config", "--get", "remote.origin.url").strip.split(":").last.split("/")[0..1].join("/").delete_suffix(".git")
     end
   
     def ensure_branch(branch)
