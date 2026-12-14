@@ -277,4 +277,103 @@ module Discord::Emoji
             raise ArgumentError, "Invalid direction: #{direction}"
         end
     end
+
+    module CubeCraft
+        extend self
+
+        def cube(dark = false)
+            if dark
+                ":cube_dark:"
+            else
+                ":cube:"
+            end
+        end
+
+        def swish(dark = false)
+            if dark
+                ":cube_swish_dark:"
+            else
+                ":cube_swish:"
+            end
+        end
+
+        def ziax(dark = false)
+            if dark
+                ":ziax_dark:"
+            else
+                ":ziax_light:"
+            end
+        end
+
+        def emotion(emotion = :blush)
+            case emotion
+            when :annoyed
+                ":cube_annoyed:"
+            when :annoyed1
+                ":cube_annoyed~1:"
+            when :blush
+                ":cube_blush:"
+            when :blush1
+                ":cube_blush~1:"
+            when :bruh
+                ":cube_bruh:"
+            when :chuckle
+                ":cube_chuckle:"
+            when :confused
+                ":cube_confused:"
+            when :confused1
+                ":cube_confused~1:"
+            when :cry
+                ":cube_cry:"
+            when :crylaugh
+                ":cube_crylaugh:"
+            when :cry1
+                ":cube_cry~1:"
+            when :gg
+                ":cube_gg:"
+            when :hearts
+                ":cube_hearts:"
+            when :hearts1
+                ":cube_hearts~1:"
+            when :huh
+                ":cube_huh:"
+            when :joy
+                ":cube_joy:"
+            when :lol
+                ":cube_lol:"
+            when :party
+                ":cube_party:"
+            when :partying
+                ":cube_partying:"
+            when :rage
+                ":cube_rage:"
+            when :rage1
+                ":cube_rage~1:"
+            when :scared
+                ":cube_scared:"
+            when :scared1
+                ":cube_scared~1:"
+            when :smile
+                ":cube_smile:"
+            when :smile1
+                ":cube_smile~1:"
+            when :starstruck
+                ":cube_starstruck:"
+            when :starstruck1
+                ":cube_starstruck~1:"
+            when :thanks
+                ":cube_thanks:"
+            when :unamused
+                ":cube_unamused:"
+            when :unamused1
+                ":cube_unamused~1:"
+            when :weary
+                ":cube_weary:"
+            when :wha
+                ":cube_wha:"
+            else
+                raise ArgumentError, "Invalid emotion: #{emotion}"
+            end
+        end
+    end
 end
