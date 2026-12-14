@@ -76,7 +76,7 @@ class KubeSshTest < Minitest::Test
     result = Command::Result.new('', "Host key verification failed.\r\n", OK.new(false), false)
     assert Ssh.unknown_host?(result)
     refute Ssh.unknown_host?(Command::Result.new('', 'Connection refused', OK.new(false), false))
-    assert_equal "g00 isn't in known_hosts. Ask for `! ssh root@g00 exit` once to bless it (ziax-ssh)",
+    assert_equal "g00 isn't in known_hosts. Ask for `! ssh root@g00 exit` once to bless it",
                  Ssh.unknown_host_message('g00')
   end
 

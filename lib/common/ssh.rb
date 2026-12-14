@@ -27,7 +27,7 @@ module Ssh
   def unknown_host?(result) = result.err.include?(HOST_KEY_FAILED)
 
   def unknown_host_message(host)
-    "#{host} isn't in known_hosts. Ask for `! ssh #{target(host)} exit` once to bless it (ziax-ssh)"
+    "#{host} isn't in known_hosts. Ask for `! ssh #{target(host)} exit` once to bless it"
   end
 
   def without_banner(text) = text.lines.grep_v(/\A\*\*/).join.strip

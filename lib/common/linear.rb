@@ -3,7 +3,7 @@
 # Linear is GraphQL-only: one endpoint, a single personal API key, no REST paths,
 # no JQL, no workflow "transitions" (you set an issue's stateId directly), and
 # bodies/comments are plain markdown (no ADF). Issue identifiers are per-team,
-# e.g. CCENG-75 (CubeCraft Engineering) / ROC-146 (Rocket Engineering).
+# e.g. ENG-75.
 
 require "json"
 require "net/http"

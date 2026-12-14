@@ -101,20 +101,14 @@ end
   def test_pr_base_takes_main_branch_over_everything
     ENV['MAIN_BRANCH'] = 'dev'
     answer
-    assert_equal 'dev', GitHub.pr_base('teamziax/thirdparty-Vault')
-    assert_empty @calls
-  end
-
-  def test_pr_base_reads_the_checked_in_map_without_asking_github
-    answer
-    assert_equal 'claude/constellation-port', GitHub.pr_base('teamziax/thirdparty-Essentials')
+    assert_equal 'dev', GitHub.pr_base('o/r')
     assert_empty @calls
   end
 
   def test_pr_base_is_production_when_the_repo_has_one
     answer('')
-    assert_equal 'production', GitHub.pr_base('teamziax/cubecraft')
-    assert_equal %w[gh api repos/teamziax/cubecraft/branches/production --silent], @calls[0][0]
+    assert_equal 'production', GitHub.pr_base('o/r')
+    assert_equal %w[gh api repos/o/r/branches/production --silent], @calls[0][0]
   end
 
   def test_pr_base_falls_back_to_the_github_default_branch
@@ -125,9 +119,10 @@ end
   end
 
   def test_make_pr_without_a_base_uses_the_resolved_one
+    answer('')
     answer('{"number": 9}')
-    quietly { GitHub.make_pr('t', head: 'austin/x', repo: 'teamziax/thirdparty-LuckPerms') }
-    assert_includes @calls[0][0], 'base=constellation-worldcraft'
+    quietly { GitHub.make_pr('t', head: 'austin/x', repo: 'o/r') }
+    assert_includes @calls[1][0], 'base=production'
   end
 
   def test_get_pr_number_asks_the_given_repo_and_discards_stderr

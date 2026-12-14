@@ -53,7 +53,7 @@ class PathsTest < Minitest::Test
 
   def test_locators_take_their_env_override
     {
-      'AGENT_SKILLS_ROOT' => :agent_skills, 'RUBYCOMMON_ROOT' => :ruby_common, 'ZIAX_UTILS' => :ziax_utils
+      'AGENT_SKILLS_ROOT' => :agent_skills, 'RUBYCOMMON_ROOT' => :ruby_common
     }.each do |var, locator|
       old = ENV[var]
       ENV[var] = '/somewhere'
@@ -75,10 +75,5 @@ class PathsTest < Minitest::Test
     assert_equal Dir.tmpdir, Paths.job_tmp
   ensure
     old ? ENV['CLAUDE_JOB_DIR'] = old : ENV.delete('CLAUDE_JOB_DIR')
-  end
-
-  def test_ziax_joins_under_the_checkouts
-    assert_equal File.join(Dir.home, 'Projects/Java/Ziax'), Paths.ziax
-    assert_equal File.join(Dir.home, 'Projects/Java/Ziax/cubecraft'), Paths.ziax('cubecraft')
   end
 end

@@ -4,14 +4,13 @@ require "minitest/autorun"
 require "tmpdir"
 require_relative "../lib/common/secrets"
 require_relative "../lib/common/bugsnag"
-require_relative "../lib/common/ziax_utils"
 
 class ScriptHelpersTest < Minitest::Test
   OK = Struct.new(:ok) { def success? = ok }
 
   def setup
     @home = Dir.mktmpdir
-    @env = ENV.to_h.slice("HOME", "ZIAX_UTILS", "BUGSNAG_API_KEY", "PROBE_KEY")
+    @env = ENV.to_h.slice("HOME", "BUGSNAG_API_KEY", "PROBE_KEY")
     ENV["HOME"] = @home
     ENV.delete("BUGSNAG_API_KEY")
     ENV.delete("PROBE_KEY")
@@ -19,7 +18,7 @@ class ScriptHelpersTest < Minitest::Test
 
   def teardown
     Command.runner = nil
-    %w[HOME ZIAX_UTILS BUGSNAG_API_KEY PROBE_KEY].each { |k| ENV[k] = @env[k] }
+    %w[HOME BUGSNAG_API_KEY PROBE_KEY].each { |k| ENV[k] = @env[k] }
     FileUtils.rm_rf(@home)
   end
 
@@ -106,30 +105,5 @@ class ScriptHelpersTest < Minitest::Test
 
   def test_bugsnag_get_without_a_token_raises
     assert_raises(Bugsnag::Error) { Bugsnag.get("/x") }
-  end
-
-  def test_rocket_client_evaluates_the_env_line_from_zutils
-    root = File.join(@home, "zu")
-    FileUtils.mkdir_p(root)
-    File.write(File.join(root, "rocket_client.rb"), <<~RUBY)
-      warn "loading noise"
-      class RocketClient
-        attr_reader :args, :cwd
-        def initialize(*args) = (@args = args)
-      end
-      RC_CWD = Dir.pwd
-    RUBY
-    File.write(File.join(root, "zutils.rb"), <<~RUBY)
-      {
-        dev: RocketClient.new("https://d", "https://k", "games", "s", "rocket", "cubecraft"),
-      }
-    RUBY
-    ENV["ZIAX_UTILS"] = root
-    _, err = capture_subprocess_io { assert_equal %w[https://d https://k games s rocket cubecraft], ZiaxUtils.rocket_client("dev").args }
-    assert_empty err
-    assert_equal File.realpath(root), File.realpath(RC_CWD)
-    assert_includes $LOAD_PATH, root
-    error = assert_raises(ZiaxUtils::Error) { ZiaxUtils.rocket_client("prod") }
-    assert_equal "no prod: RocketClient line in #{root}/zutils.rb", error.message
   end
 end

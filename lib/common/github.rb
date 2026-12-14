@@ -30,27 +30,12 @@ module GitHub
       system("gh", *args)
     end
 
-    PR_BASES = {
-      "teamziax/thirdparty-Essentials" => "claude/constellation-port",
-      "teamziax/thirdparty-spark" => "claude/constellation-port",
-      "teamziax/thirdparty-packetevents" => "claude/constellation-port",
-      "teamziax/thirdparty-WorldEdit" => "claude/constellation-port",
-      "teamziax/thirdparty-LuckPerms" => "constellation-worldcraft",
-      "teamziax/thirdparty-GriefPrevention" => "master",
-      "teamziax/thirdparty-Vault" => "master",
-      "teamziax/thirdparty-BlueMap" => "master",
-      "teamziax/thirdparty-ChestShop" => "main",
-      "teamziax/thirdparty-FastAsyncWorldEdit" => "main",
-      "teamziax/thirdparty-DistantHorizons" => "main",
-      "teamziax/tailscale-acls" => "main",
-    }.freeze
-
     def pr_base(repo = nil, env: true)
       return ENV["MAIN_BRANCH"] if env && !ENV["MAIN_BRANCH"].to_s.empty?
 
       repo ||= Git.repo_name_with_org
       @pr_bases ||= {}
-      @pr_bases[repo] ||= PR_BASES.fetch(repo) do
+      @pr_bases[repo] ||= begin
         if gh("api", "repos/#{repo}/branches/production", "--silent", stderr: :discard).ok?
           "production"
         else
