@@ -20,8 +20,7 @@ module FileUtils
 
     def fix_relative_dirs(dirs)
         if dirs == ["*"] || dirs == ["a"]
-            # Treat glob as parent path starting at "Ziax"
-            # Walk up Dir.pwd until we find "Ziax*" and set that as the base, then find all dirs with a .git folder
+            # Treat glob as the current dir, then find all dirs with a .git folder
             dirs = []
             Dir.chdir(Dir.pwd) do
                 base = Dir.pwd

@@ -1,25 +1,45 @@
 # frozen_string_literal: true
 
 require 'minitest/autorun'
+require 'tmpdir'
 require_relative '../lib/common/reviewers'
 
 class ReviewersTest < Minitest::Test
-  def test_agent_handles_expand_to_their_labels
-    assert_equal ['label:Agentic Review Request', 'label:Agentic Review Request and Approve', 'rubik-cube-man'],
-                 Reviewers.expand_all(%w[agent agent-approve rubik], org: 'teamziax')
+  def setup
+    @dir = Dir.mktmpdir
+    @was = ENV['REVIEWERS_FILE']
+    ENV['REVIEWERS_FILE'] = File.join(@dir, 'reviewers.yml')
   end
 
-  def test_an_expanded_label_expands_to_itself
-    expanded = Reviewers.expand_all(%w[agent-approve], org: 'teamziax')
-    assert_equal expanded, Reviewers.expand_all(expanded, org: 'teamziax')
+  def teardown
+    ENV['REVIEWERS_FILE'] = @was
+    FileUtils.rm_rf(@dir)
   end
 
-  def test_a_label_nobody_listens_for_is_refused
-    assert_raises(Reviewers::UnknownHandle) { Reviewers.expand('label:Please review', org: 'teamziax') }
+  def config
+    File.write(ENV['REVIEWERS_FILE'], <<~YML)
+      acme:
+        teams: { dev: developers }
+        users: { al: AlexLogin }
+    YML
   end
 
-  def test_label_name
-    assert_equal 'Agentic Review Request', Reviewers.label_name('label:Agentic Review Request')
-    assert_nil Reviewers.label_name('teamziax/game')
+  def test_shorthands_expand_from_the_file
+    config
+    assert_equal ['acme/developers', 'AlexLogin'], Reviewers.expand_all(%w[dev al], org: 'acme')
+  end
+
+  def test_listed_logins_and_team_paths_pass_through
+    config
+    assert_equal ['AlexLogin', 'acme/developers'], Reviewers.expand_all(%w[AlexLogin acme/developers], org: 'acme')
+  end
+
+  def test_unknown_handle_raises
+    config
+    assert_raises(Reviewers::UnknownHandle) { Reviewers.expand('nobody', org: 'acme') }
+  end
+
+  def test_no_file_means_no_shorthands
+    assert_raises(Reviewers::UnknownHandle) { Reviewers.expand('dev', org: 'acme') }
   end
 end

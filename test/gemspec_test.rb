@@ -40,7 +40,7 @@ class GemspecTest < Minitest::Test
 
   # The complement: a dependency nobody requires is noise a reader has to disprove.
   def test_the_scanner_actually_finds_the_requires
-    assert_includes required_features, "net/ssh"
+    assert_includes required_features, "octokit"
     assert_operator required_features.length, :>, 5
   end
 end

@@ -3,22 +3,20 @@
 require "minitest/autorun"
 require "tmpdir"
 require_relative "../lib/common/secrets"
-require_relative "../lib/common/bugsnag"
 
 class ScriptHelpersTest < Minitest::Test
   OK = Struct.new(:ok) { def success? = ok }
 
   def setup
     @home = Dir.mktmpdir
-    @env = ENV.to_h.slice("HOME", "BUGSNAG_API_KEY", "PROBE_KEY")
+    @env = ENV.to_h.slice("HOME", "PROBE_KEY")
     ENV["HOME"] = @home
-    ENV.delete("BUGSNAG_API_KEY")
     ENV.delete("PROBE_KEY")
   end
 
   def teardown
     Command.runner = nil
-    %w[HOME BUGSNAG_API_KEY PROBE_KEY].each { |k| ENV[k] = @env[k] }
+    %w[HOME PROBE_KEY].each { |k| ENV[k] = @env[k] }
     FileUtils.rm_rf(@home)
   end
 
@@ -54,56 +52,5 @@ class ScriptHelpersTest < Minitest::Test
   def test_extra_env_has_every_export
     extra("export OVH_A=1\nexport OVH_B=2\n")
     assert_equal %w[1 2], Secrets.extra_env.values_at("OVH_A", "OVH_B")
-  end
-
-  def test_bugsnag_url_encodes_bracketed_filter_keys
-    assert_equal "#{Bugsnag::API}/projects/p/errors", Bugsnag.url("/projects/p/errors")
-    assert_equal "#{Bugsnag::API}/x?filters%5Bevent.since%5D%5B%5D%5Btype%5D=eq&q=a+b",
-                 Bugsnag.url("/x", [["filters[event.since][][type]", "eq"], ["q", "a b"]])
-  end
-
-  def test_bugsnag_get_sends_the_token_and_splits_the_status
-    ENV["BUGSNAG_API_KEY"] = "tok"
-    calls = curl(["[{\"id\":1}]\n200"])
-    response = Bugsnag.get("/projects/#{Bugsnag::PROJECT}/errors", [%w[per_page 1]])
-    assert response.ok?
-    assert_equal [{ "id" => 1 }], response.json
-    assert_includes calls[0], "Authorization: token tok"
-    assert_equal %w[--max-time 30], calls[0][2, 2]
-    assert_equal "#{Bugsnag::API}/projects/#{Bugsnag::PROJECT}/errors?per_page=1", calls[0].last
-  end
-
-  def test_bugsnag_get_retries_a_rate_limit_then_returns
-    ENV["BUGSNAG_API_KEY"] = "tok"
-    calls = curl(["{}\n429"], ["rate limit exceeded\n200"], ["{\"errors\":[\"no\"]}\n404"])
-    response = Bugsnag.get("/x", pause: false)
-    assert_equal 3, calls.size
-    refute response.ok?
-    assert_equal "404", response.code
-  end
-
-  def test_bugsnag_get_gives_up_after_the_tries
-    ENV["BUGSNAG_API_KEY"] = "tok"
-    calls = curl(*Array.new(6) { ["{}\n429"] })
-    error = assert_raises(Bugsnag::Error) { Bugsnag.get("/x", pause: false) }
-    assert_equal "bugsnag /x: still rate limited after 6 tries", error.message
-    assert_equal 6, calls.size
-  end
-
-  def test_bugsnag_get_is_not_ok_when_curl_fails
-    ENV["BUGSNAG_API_KEY"] = "tok"
-    curl(["\n000", false])
-    refute Bugsnag.get("/x").ok?
-  end
-
-  def test_bugsnag_get_takes_a_max_time
-    ENV["BUGSNAG_API_KEY"] = "tok"
-    calls = curl(["{}\n200"])
-    Bugsnag.get("/x", max_time: 5)
-    assert_equal %w[--max-time 5], calls[0][2, 2]
-  end
-
-  def test_bugsnag_get_without_a_token_raises
-    assert_raises(Bugsnag::Error) { Bugsnag.get("/x") }
   end
 end

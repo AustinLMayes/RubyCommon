@@ -191,8 +191,8 @@ end
   def test_slug_reads_ssh_and_https_remotes
     {
       'git@github.com:AustinLMayes/RubyCommon.git' => 'AustinLMayes/RubyCommon',
-      'ssh://git@github.com/teamziax/cubecraft.git' => 'teamziax/cubecraft',
-      'https://github.com/teamziax/rocket-data-platform' => 'teamziax/rocket-data-platform',
+      'ssh://git@github.com/acme/app.git' => 'acme/app',
+      'https://github.com/acme/web' => 'acme/web',
       'https://token@github.com/Owner/Repo.git/' => 'Owner/Repo',
       'git@github.com:Owner/dotted.name.git' => 'Owner/dotted.name'
     }.each { |url, slug| assert_equal slug, Git.slug(url), url }

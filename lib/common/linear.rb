@@ -25,7 +25,7 @@ module Linear
 
   # WORKAROUND: only consulted when the teams query fails; a hardcoded key list silently drops
   # issues from any team added after it was written, which is the bug this whole path exists to avoid.
-  FALLBACK_TEAM_KEYS = %w[ANT CCENG CCQA CON FRO INFRA JCC PRO ROC].freeze
+  FALLBACK_TEAM_KEYS = [].freeze
 
   def ensure_api_key
     raise Error, "Missing required environment variable: LINEAR_API_KEY" if API_KEY.nil? || API_KEY.empty?

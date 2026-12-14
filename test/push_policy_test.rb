@@ -5,7 +5,7 @@ require_relative '../lib/common/push_policy'
 
 class PushPolicyTest < Minitest::Test
   PERSONAL = 'git@github.com:AustinLMayes/GitUtils.git'
-  SHARED = 'git@github.com:teamziax/cubecraft.git'
+  SHARED = 'git@github.com:acme/app.git'
 
   def test_austin_branch_is_allowed_anywhere
     assert PushPolicy.allowed?(SHARED, 'austin/x', 'master')
