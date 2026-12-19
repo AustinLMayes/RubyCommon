@@ -677,7 +677,8 @@ class ShellCommand
     return false unless LANGUAGES.include?(reader)
 
     args = args.reject.with_index { |a, i| a.match?(REDIRECT) || a.match?(/\A\d*[<>]+&?\z/) || (i.positive? && args[i - 1].match?(/\A\d*[<>]+&?\z/)) }
-    return false if args.any? { |a| a.match?(/\A-[a-zA-Z]*[ceEmp]/) || a.match?(/\A--(?:eval|command|print)(?:=|\z)/) }
+    code = reader == 'php' ? /\A-[a-zA-Z]*[rRBEF]/ : /\A-[a-zA-Z]*[ceEmp]/
+    return false if args.any? { |a| a.match?(code) || a.match?(/\A-[a-zA-Z]+[^a-zA-Z]/) || a.match?(/\A--(?:eval|command|print)(?:=|\z)/) }
 
     script = args.find { |a| !a.start_with?('-') || a == '-' }
     script.nil? || script == '-'

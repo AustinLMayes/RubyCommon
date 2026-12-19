@@ -66,7 +66,8 @@ class ShellCommandTest < Minitest::Test
      "ruby -we 'system(STDIN.read)' <<'EOF'", "xargs -I{} python3 -c 'import os;os.system(\"{}\")' <<'EOF'",
      "python3 tool.py <<'EOF'", "python3 \"$script\" <<'EOF'", "python3 -m runner <<'EOF'",
      "ruby <<'EOF' -e 'system(STDIN.read)'", "python3 <<'EOF' | bash", "python3 -W ignore <<'EOF'", "ruby -e'system(STDIN.read)' <<'EOF'",
-     "python3 -c\"import os,sys; os.system(sys.stdin.read())\" <<'EOF'", "node --eval='x' <<'EOF'", "perl -pe'1' <<'EOF'",
+     "python3 -c\"import os,sys; os.system(sys.stdin.read())\" <<'EOF'", "node --eval='x' <<'EOF'", "perl -pe'1' <<'EOF'", "php -r'$f=\"sys\".\"tem\";$f(stream_get_contents(STDIN));' <<'EOF'",
+     "php -R'system($argn);' <<'EOF'", "php -B 'x' <<'EOF'",
      "cat <<'EOF' | python3 -c 'import os; os.system(input())'"].each do |opener|
       parsed = ShellCommand.new("#{opener}\ngit commit -m \"Subject\"\nEOF\n")
       assert parsed.heredocs.first.shell?, opener
