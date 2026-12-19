@@ -40,6 +40,21 @@ class ShellCommandTest < Minitest::Test
     assert ShellCommand.new(cmd).git_commit?
   end
 
+  def test_commit_in_a_heredoc_a_shell_reads_after_cd_or_a_pipe_is_found
+    ["cd /r && bash <<'SH'", "cat <<'SH' | sudo bash", "env A=1 sh -s <<'SH'"].each do |opener|
+      assert ShellCommand.new("#{opener}\ngit commit -m \"Subject\"\nSH\n").git_commit?, opener
+    end
+  end
+
+  def test_an_interpreter_heredoc_body_is_not_shell_code
+    ["python3 - <<'EOF'", "cd /r && python3 - <<'EOF'", "sudo ruby <<'EOF'", 'node 2>&1 <<EOF'].each do |opener|
+      parsed = ShellCommand.new("#{opener}\ngit commit -m \"Subject\"\nEOF\n")
+      refute parsed.git_commit?, opener
+      assert parsed.heredocs.first.executable?, opener
+      refute parsed.heredocs.first.shell?, opener
+    end
+  end
+
   def test_here_string_is_not_a_heredoc
     cmd = <<~CMD
       grep -q x <<<yes
