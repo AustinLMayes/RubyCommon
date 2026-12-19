@@ -13,7 +13,6 @@ class ShellCommand
     docker podman kubectl oc expect make rake gradle
   ].freeze
   LANGUAGES = %w[python python2 python3 perl ruby node php lua].freeze
-  PIPE_SHELLS = %w[bash sh zsh ksh dash csh tcsh fish ssh sshpass].freeze
   SEGMENT_BREAK = /&&|\|\||\|&?|(?<![<>])&(?!>)|[;()`]/.freeze
 
   OPENER = /(?<!<)<<(-?)[ \t]*(?:'([^']+)'|"([^"]+)"|([A-Za-z0-9_][A-Za-z0-9_.\-]*))/.freeze
@@ -38,6 +37,8 @@ class ShellCommand
   DURATION = /\A\d+(\.\d+)?[smhd]?\z/.freeze
   KEYWORDS = %w[if then elif else do while until !].freeze
   SHELLS = %w[bash sh zsh ksh dash csh tcsh fish].freeze
+  PIPE_SHELLS = (SHELLS + %w[ssh sshpass]).freeze
+  REDIRECT = /\A\d*(?:[<>]+&?|&>)\S/.freeze
   ANSI = /\$'((?:\\.|[^'\\])*)'/m.freeze
   ANSI_ESCAPES = { 'n' => "\n", 't' => "\t", 'r' => "\r", 'e' => "\e", 'a' => "\a", 'b' => "\b", 'f' => "\f", 'v' => "\v" }.freeze
   INLINE_CODE_FLAG = /\A-{1,2}(c|e|E|eval|command)\z/.freeze
@@ -58,7 +59,7 @@ class ShellCommand
   }.freeze
   REPO_ENV = /\AGIT_(DIR|WORK_TREE|COMMON_DIR|NAMESPACE|CONFIG\w*)=/.freeze
 
-  Heredoc = Struct.new(:delim, :dash, :owner, :body, :executable, :quoted, :shell, keyword_init: true) do
+  Heredoc = Struct.new(:delim, :dash, :owner, :reader, :body, :executable, :quoted, :shell, keyword_init: true) do
     def executable?
       executable
     end
@@ -638,16 +639,18 @@ class ShellCommand
       scan = ShellCommand.heredoc_scan_text(line)
       scan.scan(OPENER) do |dash, sq, dq, bare|
         from, to = Regexp.last_match.offset(0)
-        reader = heredoc_reader(scan[0...from])
+        words = heredoc_words(line, scan, from, to)
+        reader = ShellCommand.command_name(words.first)
         piped = piped_to_shell?(scan[to..])
-        foreign = LANGUAGES.include?(reader)
+        runs = INTERPRETERS.include?(owner) || INTERPRETERS.include?(reader)
         hd = Heredoc.new(
           delim: sq || dq || bare,
           dash: dash == '-',
           owner: owner,
+          reader: reader,
           body: +'',
-          executable: piped || INTERPRETERS.include?(owner) || INTERPRETERS.include?(reader),
-          shell: piped || (!foreign && (INTERPRETERS.include?(owner) || INTERPRETERS.include?(reader))),
+          executable: piped || runs,
+          shell: piped || (runs && !stdin_program?(reader, words.drop(1))),
           quoted: bare.nil?
         )
         @heredocs << hd
@@ -661,10 +664,22 @@ class ShellCommand
     out.join("\n")
   end
 
-  def heredoc_reader(before)
-    words = before.split(SEGMENT_BREAK, -1).last.to_s.split(/[ \t]+/).reject(&:empty?)
+  def heredoc_words(line, scan, from, to)
+    start = scan[0...from].to_enum(:scan, SEGMENT_BREAK).map { Regexp.last_match.end(0) }.last || 0
+    stop = scan.index(SEGMENT_BREAK, to) || scan.length
+    words = Tokenizer.new("#{line[start...from]} #{line[to...stop]}").tokens.map { |t| unquote(t) }
     words = words.drop_while { |w| KEYWORDS.include?(w) || w.match?(/\A[{}]\z/) }
-    ShellCommand.command_name(ShellCommand.strip_prefix(words).first)
+    ShellCommand.strip_prefix(words)
+  end
+
+  def stdin_program?(reader, args)
+    return false unless LANGUAGES.include?(reader)
+
+    args = args.reject.with_index { |a, i| a.match?(REDIRECT) || (i.positive? && args[i - 1].match?(/\A\d*[<>]+\z/)) }
+    return false if args.any? { |a| a.match?(INLINE_CODE_FLAG) || a.match?(/\A-[a-zA-Z]*[ceEm]\z/) }
+
+    script = args.find { |a| !a.start_with?('-') || a == '-' }
+    script.nil? || script == '-'
   end
 
   def piped_to_shell?(after)

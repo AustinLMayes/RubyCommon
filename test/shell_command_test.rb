@@ -47,11 +47,26 @@ class ShellCommandTest < Minitest::Test
   end
 
   def test_an_interpreter_heredoc_body_is_not_shell_code
-    ["python3 - <<'EOF'", "cd /r && python3 - <<'EOF'", "sudo ruby <<'EOF'", 'node 2>&1 <<EOF'].each do |opener|
+    openers = ShellCommand::LANGUAGES.map { |l| "#{l} <<'EOF'" } +
+              ["python3 - <<'EOF'", "cd /r && python3 - <<'EOF'", "sudo -u bob ruby <<'EOF'", 'node 2>&1 <<EOF',
+               "env A=1 python3 <<'EOF'", "if true; then perl <<'EOF'", "time python3 -u <<'EOF'"]
+    openers.each do |opener|
       parsed = ShellCommand.new("#{opener}\ngit commit -m \"Subject\"\nEOF\n")
       refute parsed.git_commit?, opener
       assert parsed.heredocs.first.executable?, opener
       refute parsed.heredocs.first.shell?, opener
+    end
+    assert_equal 'python3', ShellCommand.new("cd /r && python3 - <<'EOF'\nx\nEOF\n").heredocs.first.reader
+  end
+
+  def test_a_heredoc_an_interpreter_reads_as_stdin_data_stays_shell_code
+    ["python3 -c 'import os,sys; os.system(sys.stdin.read())' <<'EOF'", "perl -e 'system(<STDIN>)' <<'EOF'",
+     "ruby -we 'system(STDIN.read)' <<'EOF'", "xargs -I{} python3 -c 'import os;os.system(\"{}\")' <<'EOF'",
+     "python3 tool.py <<'EOF'", "python3 \"$script\" <<'EOF'", "python3 -m runner <<'EOF'",
+     "ruby <<'EOF' -e 'system(STDIN.read)'", "python3 <<'EOF' | bash"].each do |opener|
+      parsed = ShellCommand.new("#{opener}\ngit commit -m \"Subject\"\nEOF\n")
+      assert parsed.heredocs.first.shell?, opener
+      assert parsed.git_commit?, opener
     end
   end
 
