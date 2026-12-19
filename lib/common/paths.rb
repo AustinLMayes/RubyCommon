@@ -19,6 +19,11 @@ module Paths
     File.join(File.realpath(head), *tail)
   end
 
+  def self.which(name, env = ENV)
+    env['PATH'].to_s.split(File::PATH_SEPARATOR).map { |dir| File.join(dir, name) }
+               .find { |path| File.file?(path) && File.executable?(path) }
+  end
+
   def self.agent_skills
     ENV['AGENT_SKILLS_ROOT'] || File.join(Dir.home, 'Projects/agent-skills')
   end
