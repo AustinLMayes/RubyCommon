@@ -641,15 +641,16 @@ class ShellCommand
         from, to = Regexp.last_match.offset(0)
         words = heredoc_words(line, scan, from, to)
         reader = ShellCommand.command_name(words.first)
-        piped = piped_to_shell?(scan[to..])
+        pipe, pipe_args = piped_reader(line, scan, to)
+        piped = PIPE_SHELLS.include?(pipe) || (LANGUAGES.include?(pipe) && !stdin_program?(pipe, pipe_args))
         runs = INTERPRETERS.include?(owner) || INTERPRETERS.include?(reader)
         hd = Heredoc.new(
           delim: sq || dq || bare,
           dash: dash == '-',
           owner: owner,
-          reader: reader,
+          reader: pipe || reader,
           body: +'',
-          executable: piped || runs,
+          executable: !pipe.nil? || runs,
           shell: piped || (runs && !stdin_program?(reader, words.drop(1))),
           quoted: bare.nil?
         )
@@ -675,16 +676,22 @@ class ShellCommand
   def stdin_program?(reader, args)
     return false unless LANGUAGES.include?(reader)
 
-    args = args.reject.with_index { |a, i| a.match?(REDIRECT) || (i.positive? && args[i - 1].match?(/\A\d*[<>]+\z/)) }
-    return false if args.any? { |a| a.match?(INLINE_CODE_FLAG) || a.match?(/\A-[a-zA-Z]*[ceEm]\z/) }
+    args = args.reject.with_index { |a, i| a.match?(REDIRECT) || a.match?(/\A\d*[<>]+&?\z/) || (i.positive? && args[i - 1].match?(/\A\d*[<>]+&?\z/)) }
+    return false if args.any? { |a| a.match?(/\A-[a-zA-Z]*[ceEmp]/) || a.match?(/\A--(?:eval|command|print)(?:=|\z)/) }
 
     script = args.find { |a| !a.start_with?('-') || a == '-' }
     script.nil? || script == '-'
   end
 
-  def piped_to_shell?(after)
-    stages = after.split(/&&|\|\||;/, 2).first.to_s.split(/\|&?/).drop(1)
-    stages.any? { |st| PIPE_SHELLS.include?(ShellCommand.command_name(ShellCommand.strip_prefix(st.split(/[ \t]+/).reject(&:empty?)).first)) }
+  def piped_reader(line, scan, to)
+    stop = scan.index(/&&|\|\||;/, to) || scan.length
+    cuts = scan[to...stop].to_enum(:scan, /\|&?/).map { Regexp.last_match.offset(0).map { |o| o + to } }
+    cuts.each_with_index do |(_, from), i|
+      words = ShellCommand.strip_prefix(Tokenizer.new(line[from...(cuts[i + 1]&.first || stop)]).tokens.map { |t| unquote(t) })
+      name = ShellCommand.command_name(words.first)
+      return [name, words.drop(1)] if PIPE_SHELLS.include?(name) || LANGUAGES.include?(name)
+    end
+    nil
   end
 
   def command_word(line)
