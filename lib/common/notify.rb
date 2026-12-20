@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'ipaddr'
+require 'json'
 require 'net/http'
 require 'socket'
 require 'uri'
@@ -16,7 +17,7 @@ module Notify
     def push(title, body = '', click: nil, tags: nil, env: ENV)
       return false unless configured?(env)
 
-      headers = { 'Title' => title, 'Click' => click, 'Tags' => Array(tags).join(',') }.reject { |_, v| v.to_s.empty? }
+      headers = { 'Title' => "#{title} · #{machine(env)}", 'Click' => click, 'Tags' => Array(tags).join(',') }.reject { |_, v| v.to_s.empty? }
       headers['Authorization'] = "Bearer #{env['AX_NTFY_TOKEN']}" unless env['AX_NTFY_TOKEN'].to_s.empty?
       poster.call(URI(topic(env)), body.to_s, headers)
     end
@@ -27,6 +28,11 @@ module Notify
       "#{base}#{path}"
     end
 
+    def machine(env = ENV)
+      name = profile(env)['name'].to_s.strip
+      name.empty? ? Socket.gethostname.split('.').first : name
+    end
+
     # An IP, not a MagicDNS name: the console's Host allow-list only has this machine's addresses.
     def reachable_address
       ips = Socket.ip_address_list.select(&:ipv4?).reject(&:ipv4_loopback?).map(&:ip_address)
@@ -34,6 +40,15 @@ module Notify
     end
 
     private
+
+    # The ax machine profile; ax's Ax::MachineFile resolves the same path.
+    def profile(env)
+      path = env['AX_MACHINE_FILE'] || File.join(env['HOME'] || Dir.home, '.config/ax/machine.json')
+      parsed = JSON.parse(File.read(path))
+      parsed.is_a?(Hash) ? parsed : {}
+    rescue StandardError
+      {}
+    end
 
     def topic(env) = env['AX_NTFY_URL'].to_s.strip
 

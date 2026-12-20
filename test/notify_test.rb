@@ -1,10 +1,14 @@
 # frozen_string_literal: true
 
 require 'minitest/autorun'
+require 'json'
+require 'tmpdir'
 require_relative '../lib/common/notify'
 
 class NotifyTest < Minitest::Test
-  ENV_ON = { 'AX_NTFY_URL' => 'https://ntfy.sh/ax-test', 'AX_NTFY_TOKEN' => 'tk' }.freeze
+  NO_PROFILE = { 'AX_MACHINE_FILE' => '/nonexistent/machine.json' }.freeze
+  ENV_ON = { 'AX_NTFY_URL' => 'https://ntfy.sh/ax-test', 'AX_NTFY_TOKEN' => 'tk', **NO_PROFILE }.freeze
+  HOST = Socket.gethostname.split('.').first
 
   def setup
     @posts = []
@@ -20,7 +24,7 @@ class NotifyTest < Minitest::Test
     uri, body, headers = @posts.first
     assert_equal 'https://ntfy.sh/ax-test', uri
     assert_equal 'Fix it', body
-    assert_equal({ 'Title' => 'Merged: ax#1', 'Click' => 'https://github.com/x/y/pull/1', 'Tags' => 'tada',
+    assert_equal({ 'Title' => "Merged: ax#1 · #{HOST}", 'Click' => 'https://github.com/x/y/pull/1', 'Tags' => 'tada',
                    'Authorization' => 'Bearer tk' }, headers)
   end
 
@@ -30,9 +34,33 @@ class NotifyTest < Minitest::Test
   end
 
   def test_blank_headers_are_left_off
-    Notify.push('x', env: { 'AX_NTFY_URL' => 'https://ntfy.sh/t' })
-    assert_equal({ 'Title' => 'x' }, @posts.first[2])
+    Notify.push('x', env: { 'AX_NTFY_URL' => 'https://ntfy.sh/t', **NO_PROFILE })
+    assert_equal({ 'Title' => "x · #{HOST}" }, @posts.first[2])
   end
+
+def test_title_names_the_machine_its_profile_names
+  Dir.mktmpdir do |dir|
+    profile = File.join(dir, 'machine.json')
+    File.write(profile, JSON.generate('name' => 'Austin-MBook-Pro'))
+    Notify.push('ax', env: ENV_ON.merge('AX_MACHINE_FILE' => profile))
+  end
+  assert_equal 'ax · Austin-MBook-Pro', @posts.first[2]['Title']
+end
+
+def test_title_falls_back_to_the_short_hostname_without_a_profile
+  Notify.push('ax', env: ENV_ON)
+  assert_equal "ax · #{HOST}", @posts.first[2]['Title']
+  refute_includes HOST, '.'
+end
+
+def test_unreadable_profile_falls_back_to_the_short_hostname
+  Dir.mktmpdir do |dir|
+    profile = File.join(dir, 'machine.json')
+    File.write(profile, '{nope')
+    assert Notify.push('ax', env: ENV_ON.merge('AX_MACHINE_FILE' => profile))
+  end
+  assert_equal "ax · #{HOST}", @posts.first[2]['Title']
+end
 
   def test_console_link_is_the_given_url_or_this_machines_address
     assert_equal 'http://mac:4599/now', Notify.console('/now', env: { 'AX_CONSOLE_URL' => 'http://mac:4599/' })
