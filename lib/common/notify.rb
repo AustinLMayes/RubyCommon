@@ -8,7 +8,7 @@ require_relative 'tailnet'
 
 module Notify
   class << self
-    attr_writer :poster
+    attr_writer :poster, :wait
 
     def configured?(env = ENV) = !topic(env).empty?
 
@@ -17,7 +17,11 @@ module Notify
 
       headers = { 'Title' => "#{title} · #{machine(env)}", 'Click' => click, 'Tags' => Array(tags).join(',') }.reject { |_, v| v.to_s.empty? }
       headers['Authorization'] = "Bearer #{env['AX_NTFY_TOKEN']}" unless env['AX_NTFY_TOKEN'].to_s.empty?
-      poster.call(URI(topic(env)), body.to_s, headers)
+      uri = URI(topic(env))
+      return true if poster.call(uri, body.to_s, headers)
+
+      wait.call
+      poster.call(uri, body.to_s, headers)
     end
 
     def console(path = '/', env: ENV)
@@ -50,6 +54,8 @@ module Notify
     def topic(env) = env['AX_NTFY_URL'].to_s.strip
 
     def poster = @poster || method(:post)
+
+    def wait = @wait || -> { sleep 5 }
 
     def post(uri, body, headers)
       Net::HTTP.start(uri.host, uri.port, use_ssl: uri.scheme == 'https', open_timeout: 5, read_timeout: 5) do |http|

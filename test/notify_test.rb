@@ -19,6 +19,7 @@ class NotifyTest < Minitest::Test
 
   def teardown
     Notify.poster = nil
+    Notify.wait = nil
     Command.runner = nil
   end
 
@@ -68,6 +69,29 @@ def test_unreadable_profile_falls_back_to_the_short_hostname
     assert Notify.push('ax', env: ENV_ON.merge('AX_MACHINE_FILE' => profile))
   end
   assert_equal "ax · #{HOST}", @posts.first[2]['Title']
+end
+
+def refusing(*answers)
+  Notify.wait = -> {}
+  Notify.poster = ->(*post) { @posts << post && answers.shift }
+end
+
+def test_a_refused_push_goes_again_once
+  refusing(false, true)
+  assert Notify.push('x', env: ENV_ON)
+  assert_equal 2, @posts.size
+end
+
+def test_a_push_refused_twice_is_dropped
+  refusing(false, false, true)
+  refute Notify.push('x', env: ENV_ON)
+  assert_equal 2, @posts.size
+end
+
+def test_no_topic_never_retries
+  refusing(false, true)
+  refute Notify.push('x', env: {})
+  assert_empty @posts
 end
 
   def test_rate_limited_or_5xx_is_not_taken_but_other_4xx_is
