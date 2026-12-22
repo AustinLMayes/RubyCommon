@@ -77,8 +77,8 @@ end
     refute Notify.send(:taken?, 503)
   end
 
-  def test_console_link_is_the_given_url_over_the_tailnet_name
-    tailscale('Running')
+  def test_console_link_is_the_given_url_without_asking_tailscale
+    Command.runner = ->(*, **) { flunk 'asked tailscale for a name it had' }
     assert_equal 'http://mac:4599/now', Notify.console('/now', env: { 'AX_CONSOLE_URL' => 'http://mac:4599/' })
   end
 

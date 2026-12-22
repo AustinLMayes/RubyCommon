@@ -15,11 +15,11 @@ class TailnetTest < Minitest::Test
     JSON.generate('BackendState' => state, 'Self' => { 'DNSName' => name })
   end
 
-  def answer(out, ok: true)
+  def answer(out, ok: true, timed_out: false)
     calls = []
     Command.runner = lambda do |argv, **opts|
       calls << [argv, opts]
-      Command::Result.new(out, '', OK.new(ok), false)
+      Command::Result.new(out, '', OK.new(ok), timed_out)
     end
     calls
   end
@@ -36,14 +36,27 @@ class TailnetTest < Minitest::Test
     assert_nil Tailnet.name
   end
 
-  def test_no_name_when_the_cli_fails_is_missing_or_prints_garbage
+  def test_no_name_when_the_cli_fails
     answer(status('Running', 'studio.tail1.ts.net.'), ok: false)
     assert_nil Tailnet.name
+  end
+
+  def test_no_name_when_the_cli_times_out
+    answer(status('Running', 'studio.tail1.ts.net.'), timed_out: true)
+    assert_nil Tailnet.name
+  end
+
+  def test_no_name_without_tailscale_installed
+    Command.runner = ->(*, **) { raise Command::Unavailable, 'no tailscale' }
+    assert_nil Tailnet.name
+  end
+
+  def test_no_name_from_garbage_or_a_status_without_one
     answer('not json')
     assert_nil Tailnet.name
     answer(status('Running', ''))
     assert_nil Tailnet.name
-    Command.runner = ->(*, **) { raise Command::Unavailable, 'no tailscale' }
+    answer(JSON.generate('BackendState' => 'Running'))
     assert_nil Tailnet.name
   end
 
