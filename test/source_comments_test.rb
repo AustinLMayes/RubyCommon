@@ -101,6 +101,38 @@ class SourceCommentsTest < Minitest::Test
     assert_equal [N, N, N, N], flags('a.rb', "s = <<~TEXT\n  # no\nTEXT\nputs s\n")
   end
 
+  def test_ruby_line_starting_with_interpolation_is_not_a_comment
+    assert_equal [N], flags('a.rb', "   \#{FOO} bar\n")
+    assert_equal [C], flags('a.rb', "   # \#{FOO} bar\n")
+  end
+
+  def test_ruby_quotes_nested_in_interpolation_keep_the_string_open
+    text = "s = \"x \#{a ? \"it's\" : 'n'} w\"\nt = <<~P\n  \#{FOO} bar\n  # no\nP\n# yes\n"
+    assert_equal [N, N, N, N, N, C], flags('a.rb', text)
+  end
+
+  def test_ruby_interpolation_inside_an_untracked_literal_is_not_a_comment
+    assert_equal [N, N, N, C], flags('a.rb', "s = %Q(\n  \#{FOO} bar\n)\n# yes\n")
+  end
+
+  def test_ruby_unclosed_quote_in_interpolation_still_closes_the_string
+    assert_equal [N, C], flags('a.rb', "x = \"\#{c == ?'}\"\n# yes\n")
+  end
+
+  def test_ruby_interpolation_edge_cases
+    assert_equal [N, C], flags('a.rb', "s = \"a \#{ {a: 1}[:a] } b\"\n# yes\n")
+    assert_equal [N, C], flags('a.rb', "s = \"a \\\#{ b\"\n# yes\n")
+    assert_equal [N, C], flags('a.rb', "s = '\#{'\n# yes\n")
+  end
+
+  def test_ruby_deeply_nested_interpolation_does_not_overflow
+    assert_equal [N, C], flags('a.rb', "x = #{'"#{' * 6000}\n# yes\n")
+  end
+
+  def test_ruby_heredoc_with_a_method_call_closes_on_its_bare_delimiter
+    assert_equal [N, N, N, C], flags('a.rb', "s = <<~SH.rstrip\n  # no\nSH\n# yes\n")
+  end
+
   def test_ruby_begin_end_block_is_a_comment
     assert_equal [C, C, C, N], flags('a.rb', "=begin\nbody\n=end\nx = 1\n")
   end

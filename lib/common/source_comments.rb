@@ -34,7 +34,8 @@ class SourceComments
 
   LIFETIME_RE = /\G'[A-Za-z_][A-Za-z0-9_]*/.freeze
   HEREDOC_SH_RE = /(?<!<)<<-?\s*(?:(['"])([A-Za-z_][\w.-]*)\1|([A-Za-z_][\w.-]*))(?!<)/.freeze
-  HEREDOC_RB_RE = /(?<!<)<<[~-]?\s*(?:(['"])([A-Za-z_][\w.-]*)\1|([A-Z_][\w.-]*))/.freeze
+  HEREDOC_RB_RE = /(?<!<)<<[~-]?\s*(?:(['"])([A-Za-z_][\w.-]*)\1|([A-Z_]\w*))/.freeze
+  MAX_INTERPOLATION_NESTING = 16
   BLOCK_SCALAR_RE = /(?:^|[\s:-])[|>][-+]?[0-9]*\s*$/.freeze
 
   attr_reader :lang, :suffix
@@ -111,7 +112,7 @@ class SourceComments
       out << if first.nil?
                state[:block] ? BLANK_IN_BLOCK : NOT_COMMENT
              else
-               kinds[first] == COMMENT ? IS_COMMENT : NOT_COMMENT
+               kinds[first] == COMMENT && !interpolation_at?(line, first) ? IS_COMMENT : NOT_COMMENT
              end
 
       if @spec[:heredoc]
@@ -136,6 +137,10 @@ class SourceComments
 
   def indent_of(line)
     line.length - line.lstrip.length
+  end
+
+  def interpolation_at?(line, index)
+    @lang == 'ruby' && line[index, 2] == '#{'
   end
 
   def first_non_space(line)
@@ -167,7 +172,7 @@ class SourceComments
         heredoc: 'shell' }
     when 'ruby'
       { line: ['#'], block: nil, triple: [],
-        quotes: { '"' => { escape: true, multiline: true },
+        quotes: { '"' => { escape: true, multiline: true, interpolate: true },
                   "'" => { escape: false, multiline: true } },
         heredoc: 'ruby' }
     when 'yaml'
@@ -198,7 +203,7 @@ class SourceComments
     spec
   end
 
-  def find_close(line, start, quote, escape)
+  def find_close(line, start, quote, escape, interpolate: false, nesting: 0)
     i = start
     while i < line.length
       ch = line[i]
@@ -208,6 +213,31 @@ class SourceComments
       end
       return i if ch == quote
 
+      if interpolate && !@unclosed_interpolation && nesting < MAX_INTERPOLATION_NESTING && line[i, 2] == '#{'
+        close = close_interpolation(line, i + 2, nesting + 1)
+        close == -1 ? @unclosed_interpolation = true : i = close
+      end
+      i += 1
+    end
+    -1
+  end
+
+  # => the index of the `}` closing a Ruby `#{`, or -1 if it runs past this line
+  def close_interpolation(line, start, nesting)
+    depth = 1
+    i = start
+    while i < line.length
+      ch = line[i]
+      info = @spec[:quotes][ch]
+      if info
+        i = find_close(line, i + 1, ch, info[:escape], interpolate: info[:interpolate], nesting: nesting)
+        return -1 if i == -1
+      elsif ch == '{'
+        depth += 1
+      elsif ch == '}'
+        depth -= 1
+        return i if depth.zero?
+      end
       i += 1
     end
     -1
@@ -223,6 +253,7 @@ class SourceComments
   end
 
   def scan_line(line, state)
+    @unclosed_interpolation = false
     n = line.length
     kinds = Array.new(n, CODE)
     mark = ->(from, to, kind) { (from...to).each { |k| kinds[k] = kind } }
@@ -259,7 +290,8 @@ class SourceComments
 
       if state[:quote]
         quote = state[:quote]
-        j = find_close(line, i, quote, @spec[:quotes][quote][:escape])
+        open = @spec[:quotes][quote]
+        j = find_close(line, i, quote, open[:escape], interpolate: open[:interpolate])
         if j == -1
           mark.call(i, n, STRING)
           i = n
@@ -301,7 +333,7 @@ class SourceComments
           i += 1
           next
         end
-        j = find_close(line, i + 1, ch, info[:escape])
+        j = find_close(line, i + 1, ch, info[:escape], interpolate: info[:interpolate])
         if j == -1
           state[:quote] = ch if info[:multiline]
           mark.call(i, n, STRING)
