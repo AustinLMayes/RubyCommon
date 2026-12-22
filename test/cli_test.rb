@@ -96,6 +96,18 @@ class CliTest < Minitest::Test
     TXT
   end
 
+  def test_a_verb_hint_lands_under_the_refusal_with_the_rest_of_the_line
+    klass = sample
+    klass.define_method(:verb_hint) { |d, v, argv| "tool job add #{argv.first}" if [d, v] == %w[job new] }
+    assert_equal [2, '', <<~TXT], call(klass, 'job', 'new', 'x')
+      tool: job has no verb "new"
+          did you mean: tool job add x
+          verbs: add
+          run `tool --help`
+    TXT
+    refute_includes call(klass, 'job', 'frob')[2], 'did you mean'
+  end
+
   def test_usage_status_is_per_program
     klass = program(status: 1) { root('x', label: 'X', summary: 'x', usage: 'tool x') { |cli, _| cli.usage_error('tool x') } }
     assert_equal [1, '', "tool: tool x\n"], call(klass, 'x')

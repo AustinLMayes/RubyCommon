@@ -147,7 +147,7 @@ module Cli
       return missing_verb(head) if verb_name.nil?
 
       command = domain[:verbs][verb_name]
-      return unknown_verb(head, verb_name) unless command
+      return unknown_verb(head, verb_name, argv) unless command
 
       Integer(command.handler.call(self, filled(command, head, argv)))
     rescue Die => e
@@ -161,6 +161,8 @@ module Cli
     end
 
     def fallthrough(_head, _argv) = nil
+
+    def verb_hint(_domain_name, _verb_name, _argv) = nil
 
     private
 

@@ -44,9 +44,11 @@ module Cli
       self.class.usage_status
     end
 
-    def unknown_verb(domain_name, verb_name)
+    def unknown_verb(domain_name, verb_name, argv = [])
       verbs = self.class.domains[domain_name][:verbs].keys.sort
+      hint = verb_hint(domain_name, verb_name, argv)
       err.puts "#{program}: #{domain_name} has no verb #{verb_name.inspect}"
+      err.puts "    did you mean: #{hint}" if hint
       err.puts "    verbs: #{verbs.join(', ')}"
       err.puts "    run `#{program} --help`"
       self.class.usage_status
