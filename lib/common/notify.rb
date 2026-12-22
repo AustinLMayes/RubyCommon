@@ -1,14 +1,12 @@
 # frozen_string_literal: true
 
-require 'ipaddr'
 require 'json'
 require 'net/http'
 require 'socket'
 require 'uri'
+require_relative 'tailnet'
 
 module Notify
-  TAILNET = IPAddr.new('100.64.0.0/10')
-
   class << self
     attr_writer :poster
 
@@ -24,7 +22,7 @@ module Notify
 
     def console(path = '/', env: ENV)
       given = env['AX_CONSOLE_URL'].to_s.strip.chomp('/')
-      base = given.empty? ? "http://#{reachable_address}:#{env.fetch('AX_CONSOLE_PORT', '4599')}" : given
+      base = given.empty? ? "http://#{Tailnet.name || reachable_address}:#{env.fetch('AX_CONSOLE_PORT', '4599')}" : given
       "#{base}#{path}"
     end
 
@@ -33,10 +31,9 @@ module Notify
       name.empty? ? Socket.gethostname.split('.').first : name
     end
 
-    # An IP, not a MagicDNS name: the console's Host allow-list only has this machine's addresses.
     def reachable_address
       ips = Socket.ip_address_list.select(&:ipv4?).reject(&:ipv4_loopback?).map(&:ip_address)
-      ips.find { |ip| TAILNET.include?(ip) } || ips.first || '127.0.0.1'
+      ips.find { |ip| Tailnet.address?(ip) } || ips.first || '127.0.0.1'
     end
 
     private

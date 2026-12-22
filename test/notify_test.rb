@@ -3,12 +3,14 @@
 require 'minitest/autorun'
 require 'json'
 require 'tmpdir'
+require_relative '../lib/common/command'
 require_relative '../lib/common/notify'
 
 class NotifyTest < Minitest::Test
   NO_PROFILE = { 'AX_MACHINE_FILE' => '/nonexistent/machine.json' }.freeze
   ENV_ON = { 'AX_NTFY_URL' => 'https://ntfy.sh/ax-test', 'AX_NTFY_TOKEN' => 'tk', **NO_PROFILE }.freeze
   HOST = Socket.gethostname.split('.').first
+  OK = Struct.new(:ok) { def success? = ok }
 
   def setup
     @posts = []
@@ -17,6 +19,12 @@ class NotifyTest < Minitest::Test
 
   def teardown
     Notify.poster = nil
+    Command.runner = nil
+  end
+
+  def tailscale(state)
+    status = JSON.generate('BackendState' => state, 'Self' => { 'DNSName' => 'studio.tail1.ts.net.' })
+    Command.runner = ->(*, **) { Command::Result.new(status, '', OK.new(true), false) }
   end
 
   def test_push_posts_title_body_click_and_token_to_the_topic
@@ -69,8 +77,18 @@ end
     refute Notify.send(:taken?, 503)
   end
 
-  def test_console_link_is_the_given_url_or_this_machines_address
+  def test_console_link_is_the_given_url_over_the_tailnet_name
+    tailscale('Running')
     assert_equal 'http://mac:4599/now', Notify.console('/now', env: { 'AX_CONSOLE_URL' => 'http://mac:4599/' })
+  end
+
+  def test_console_link_uses_the_magicdns_name_while_tailscale_runs
+    tailscale('Running')
+    assert_equal 'http://studio.tail1.ts.net:4599/now', Notify.console('/now', env: {})
+  end
+
+  def test_console_link_falls_back_to_this_machines_address_without_a_tailnet_name
+    tailscale('Stopped')
     assert_match %r{\Ahttp://[\d.]+:4599/task/x\z}, Notify.console('/task/x', env: {})
   end
 end
