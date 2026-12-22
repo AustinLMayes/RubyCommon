@@ -62,6 +62,13 @@ def test_unreadable_profile_falls_back_to_the_short_hostname
   assert_equal "ax · #{HOST}", @posts.first[2]['Title']
 end
 
+  def test_rate_limited_or_5xx_is_not_taken_but_other_4xx_is
+    assert Notify.send(:taken?, 200)
+    assert Notify.send(:taken?, 400)
+    refute Notify.send(:taken?, 429)
+    refute Notify.send(:taken?, 503)
+  end
+
   def test_console_link_is_the_given_url_or_this_machines_address
     assert_equal 'http://mac:4599/now', Notify.console('/now', env: { 'AX_CONSOLE_URL' => 'http://mac:4599/' })
     assert_match %r{\Ahttp://[\d.]+:4599/task/x\z}, Notify.console('/task/x', env: {})

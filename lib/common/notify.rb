@@ -54,13 +54,15 @@ module Notify
 
     def poster = @poster || method(:post)
 
-    # Only a dead network or a 5xx is worth retrying, a 4xx would fail the same way every time.
     def post(uri, body, headers)
       Net::HTTP.start(uri.host, uri.port, use_ssl: uri.scheme == 'https', open_timeout: 5, read_timeout: 5) do |http|
-        http.post(uri.request_uri, body.b, headers).code.to_i < 500
+        taken?(http.post(uri.request_uri, body.b, headers).code.to_i)
       end
     rescue StandardError
       false
     end
+
+    # Only a dead network, a 5xx or ntfy.sh's rate limit is worth retrying, any other 4xx would fail the same way every time.
+    def taken?(code) = code < 500 && code != 429
   end
 end
