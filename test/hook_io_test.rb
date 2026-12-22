@@ -56,10 +56,71 @@ class HookIOContractTest < Minitest::Test
   POINTER = "If this block contradicts the guard's own rule, file it per pref-report-a-bug and carry on.\n"
 
   LIB = File.expand_path('../lib', __dir__)
+  TEE = 'require "stringio"; $stdin = StringIO.new($stdin.read); '
+  BASH = '{"session_id":"s1","tool_name":"Bash","hook_event_name":"PreToolUse","tool_input":{"command":"ls"}}'
+
+  def setup
+    @ledger = Dir.mktmpdir('hook-ledger')
+  end
+
+  def teardown
+    FileUtils.remove_entry(@ledger)
+  end
 
   def hook(code, stdin: '', env: {})
+    env = { 'HOOK_LEDGER_DIR' => @ledger }.merge(env)
     out, err, status = Open3.capture3(env, RbConfig.ruby, "-I#{LIB}", '-rcommon/hook_io', '-e', code, stdin_data: stdin)
     [status.exitstatus, out, err]
+  end
+
+  def ledger
+    path = File.join(@ledger, 'decisions.jsonl')
+    File.exist?(path) ? File.readlines(path).map { |line| JSON.parse(line).except('at') } : []
+  end
+
+  def row(decision, reason, guard: 'g') = { 'guard' => guard, 'decision' => decision, 'session' => 's1', 'tool' => 'Bash',
+                                             'event' => 'PreToolUse', 'reason' => reason }
+
+  def test_each_decision_writes_one_row_with_the_session_and_tool
+    hook("#{TEE}HookIO.block!('g', 'no.')", stdin: BASH)
+    hook("#{TEE}HookIO.ask!('g', 'why')", stdin: BASH)
+    hook("#{TEE}HookIO.warn!('g', 'note')", stdin: BASH)
+    hook("#{TEE}HookIO.fail_open!('g', 'boom', 'this push')", stdin: BASH)
+    assert_equal [row('block', 'no.'), row('ask', 'why'), row('warn', 'note'), row('fail_open', 'boom, so this push went unchecked')],
+                 ledger
+  end
+
+  def test_a_guard_that_read_the_payload_itself_still_names_the_session
+    hook('HookIO.guard("g") { HookIO.block!("g", "x") }', stdin: BASH)
+    assert_equal [row('block', 'x')], ledger
+  end
+
+  def test_a_crash_is_one_crash_row
+    hook('HookIO.guard("g") { raise "boom" }', stdin: BASH)
+    hook('HookIO.guard("g", on_error: :closed) { raise "boom" }', stdin: BASH)
+    assert_equal [row('crash', 'crashed (RuntimeError: boom)')] * 2, ledger
+  end
+
+  def test_a_one_argument_block_is_logged_under_the_script_name
+    Dir.mktmpdir do |dir|
+      script = File.join(dir, 'some_guard.rb')
+      File.write(script, "#{TEE}HookIO.block!('raw text')")
+      Open3.capture3({ 'HOOK_LEDGER_DIR' => @ledger }, RbConfig.ruby, "-I#{LIB}", '-rcommon/hook_io', script, stdin_data: BASH)
+    end
+    assert_equal [row('block', 'raw text', guard: 'some_guard')], ledger
+  end
+
+  def test_pass_and_allow_write_nothing
+    hook("#{TEE}HookIO.pass!", stdin: BASH)
+    hook("#{TEE}HookIO.allow!('g', 'ok')", stdin: BASH)
+    assert_empty ledger
+  end
+
+  def test_a_ledger_it_cannot_write_never_changes_the_decision
+    blocker = File.join(@ledger, 'file')
+    File.write(blocker, '')
+    assert_equal [2, '', "BLOCKED by g hook: no.\n" + POINTER],
+                 hook("#{TEE}HookIO.block!('g', 'no.')", stdin: BASH, env: { 'HOOK_LEDGER_DIR' => blocker })
   end
 
   def test_pass_exits_zero_silently

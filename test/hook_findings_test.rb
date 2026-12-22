@@ -10,6 +10,7 @@ require_relative '../lib/common/hook_findings'
 
 class HookFindingsTest < Minitest::Test
   LIB = File.expand_path('../lib', __dir__)
+  POINTER = "If this block contradicts the guard's own rule, file it per pref-report-a-bug and carry on.\n"
 
   def setup
     @state = Dir.mktmpdir('hook-findings')
@@ -27,7 +28,7 @@ class HookFindingsTest < Minitest::Test
     args.merge!(opts.transform_values(&:inspect))
     code = "f = #{findings}.map { |h| HookFindings::Finding.new(**h) }\n" \
            "HookFindings.finish!('g', f, #{args.map { |k, v| "#{k}: #{v}" }.join(', ')})"
-    out, err, status = Open3.capture3(RbConfig.ruby, "-I#{LIB}", '-rcommon/hook_findings', '-e', code)
+    out, err, status = Open3.capture3({ 'HOOK_LEDGER_DIR' => File.join(@state, 'ledger') }, RbConfig.ruby, "-I#{LIB}", '-rcommon/hook_findings', '-e', code)
     [status.exitstatus, out, err]
   end
 
@@ -90,12 +91,12 @@ class HookFindingsTest < Minitest::Test
     rc, out, err = finish('[{ mode: :block, name: "a", say: "says a", text: "x", line: 1, never: "A is never allowed." },
                            { mode: :warn, name: "b", say: "says b", text: "y", line: 2 }]')
     assert_equal [2, ''], [rc, out]
-    assert_equal "BLOCKED by g hook: this Edit to /r/A.java adds\n\n  • line 1 says a:\n      x\n\nA is never allowed.\n", err
+    assert_equal "BLOCKED by g hook: this Edit to /r/A.java adds\n\n  • line 1 says a:\n      x\n\nA is never allowed.\n" + POINTER, err
   end
 
   def test_a_once_finding_blocks_then_passes
     once = '[{ mode: :once, name: "a", say: "says a", text: "x", line: 4 }]'
-    assert_equal [2, '', "BLOCKED by g hook: this Edit to /r/A.java adds\n\n  • line 4 says a:\n      x\n\nRe-issue it.\n"],
+    assert_equal [2, '', "BLOCKED by g hook: this Edit to /r/A.java adds\n\n  • line 4 says a:\n      x\n\nRe-issue it.\n" + POINTER],
                  finish(once)
     assert_equal [0, '', ''], finish(once)
   end
@@ -103,15 +104,15 @@ class HookFindingsTest < Minitest::Test
   def test_nevers_come_first_and_once_without_a_fresh_claim_drops_the_retry_note
     both = '[{ mode: :block, name: "a", say: "a", text: "x", never: "N." }, { mode: :once, name: "b", say: "b", text: "y" }]'
     _, _, first = finish(both)
-    assert first.end_with?("\n\nN. Re-issue it.\n"), first
+    assert first.end_with?("\n\nN. Re-issue it.\n" + POINTER), first
     _, _, again = finish(both)
-    assert again.end_with?("  • a:\n      x\n\nN.\n"), again
+    assert again.end_with?("  • a:\n      x\n\nN.\n" + POINTER), again
   end
 
   def test_the_same_never_is_said_once
     _, _, err = finish('[{ mode: :block, name: "a", say: "a", text: "x", never: "N." },
                          { mode: :block, name: "a", say: "a", text: "y", never: "N." }]')
-    assert err.end_with?("\n\nN.\n"), err
+    assert err.end_with?("\n\nN.\n" + POINTER), err
   end
 
   def test_more_than_the_cap_says_how_many_more
