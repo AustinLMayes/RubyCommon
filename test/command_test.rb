@@ -78,6 +78,17 @@ class CommandTest < Minitest::Test
     assert_equal [255, 0, 195], bytes
   end
 
+  def test_output_is_utf8_without_a_locale
+    was = Encoding.default_external
+    Encoding.default_external = Encoding::US_ASCII
+    out = Command.run('printf', "a \302\267 b").out
+
+    assert_equal Encoding::UTF_8, out.encoding
+    assert_equal 'a · b', out
+  ensure
+    Encoding.default_external = was
+  end
+
   def test_timeout_terminates_and_reports_it
     started = Time.now
     result = Command.run('sleep', '10', timeout: 0.2)

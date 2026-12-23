@@ -40,7 +40,7 @@ module Command
       ensure
         [out_w, err_w, in_r].compact.each(&:close)
       end
-      readers = [out_r, err_r].map { |io| io && Thread.new { io.binmode.read.force_encoding(Encoding.default_external).tap { io.close } } }
+      readers = [out_r, err_r].map { |io| io && Thread.new { io.binmode.read.force_encoding(Encoding::UTF_8).tap { io.close } } }
       Thread.new { feed(in_w, stdin) } if in_w
       status, timed_out = wait(pid, timeout)
       out, err = readers.map { |reader| reader ? reader.value : +'' }
