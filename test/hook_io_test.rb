@@ -110,6 +110,17 @@ class HookIOContractTest < Minitest::Test
     assert_equal [row('block', 'raw text', guard: 'some_guard')], ledger
   end
 
+  def test_a_one_argument_block_and_a_warn_from_one_hook_share_its_name
+    Dir.mktmpdir do |dir|
+      script = File.join(dir, 'some_guard.rb')
+      File.write(script, "#{TEE}ARGV.first == 'warn' ? HookIO.warn!('some-guard', 'note') : HookIO.block!('raw text')")
+      %w[block warn].each do |mode|
+        Open3.capture3({ 'HOOK_LEDGER_DIR' => @ledger }, RbConfig.ruby, "-I#{LIB}", '-rcommon/hook_io', script, mode, stdin_data: BASH)
+      end
+    end
+    assert_equal [row('block', 'raw text', guard: 'some_guard'), row('warn', 'note', guard: 'some_guard')], ledger
+  end
+
   def test_pass_and_allow_write_nothing
     hook("#{TEE}HookIO.pass!", stdin: BASH)
     hook("#{TEE}HookIO.allow!('g', 'ok')", stdin: BASH)

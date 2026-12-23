@@ -117,7 +117,7 @@ module HookIO
   def self.record(decision, guard, reason)
     seen = seen_payload
     SessionLedger.append(ENV['HOOK_LEDGER_DIR'] || File.join(Dir.home, '.cache', 'hook-ledger'),
-                         { at: Time.now.utc.iso8601, guard: guard, decision: decision, session: seen['session_id'],
+                         { at: Time.now.utc.iso8601, guard: guard.to_s.tr('-', '_'), decision: decision, session: seen['session_id'],
                            tool: seen['tool_name'], event: seen['hook_event_name'], reason: reason },
                          file: 'decisions.jsonl')
   rescue StandardError
