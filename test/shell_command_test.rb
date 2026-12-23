@@ -75,6 +75,16 @@ class ShellCommandTest < Minitest::Test
     end
   end
 
+  def test_an_interpreter_earlier_on_the_line_does_not_own_a_later_heredoc
+    ["rake t; cat >> t.rb <<'EOF'", "make t && cat <<'EOF'", "sudo true; cat > x <<EOF"].each do |opener|
+      parsed = ShellCommand.new("#{opener}\nx = 2 * 3\nEOF\n")
+      refute parsed.heredocs.first.executable?, opener
+      refute parsed.heredocs.first.shell?, opener
+      refute_includes parsed.tokens, '*', opener
+    end
+    assert ShellCommand.new("rake t; bash <<'SH'\ngit commit -m \"Subject\"\nSH\n").git_commit?
+  end
+
   def test_here_string_is_not_a_heredoc
     cmd = <<~CMD
       grep -q x <<<yes

@@ -639,11 +639,12 @@ class ShellCommand
       scan = ShellCommand.heredoc_scan_text(line)
       scan.scan(OPENER) do |dash, sq, dq, bare|
         from, to = Regexp.last_match.offset(0)
-        words = heredoc_words(line, scan, from, to)
+        segment = heredoc_segment(line, scan, from, to)
+        words = ShellCommand.strip_prefix(segment)
         reader = ShellCommand.command_name(words.first)
         pipe, pipe_args = piped_reader(line, scan, to)
         piped = PIPE_SHELLS.include?(pipe) || (LANGUAGES.include?(pipe) && !stdin_program?(pipe, pipe_args))
-        runs = INTERPRETERS.include?(owner) || INTERPRETERS.include?(reader)
+        runs = [segment.first, words.first].any? { |w| INTERPRETERS.include?(ShellCommand.command_name(w)) }
         hd = Heredoc.new(
           delim: sq || dq || bare,
           dash: dash == '-',
@@ -665,12 +666,11 @@ class ShellCommand
     out.join("\n")
   end
 
-  def heredoc_words(line, scan, from, to)
+  def heredoc_segment(line, scan, from, to)
     start = scan[0...from].to_enum(:scan, SEGMENT_BREAK).map { Regexp.last_match.end(0) }.last || 0
     stop = scan.index(SEGMENT_BREAK, to) || scan.length
     words = Tokenizer.new("#{line[start...from]} #{line[to...stop]}").tokens.map { |t| unquote(t) }
-    words = words.drop_while { |w| KEYWORDS.include?(w) || w.match?(/\A[{}]\z/) }
-    ShellCommand.strip_prefix(words)
+    words.drop_while { |w| KEYWORDS.include?(w) || w.match?(/\A[{}]\z/) }
   end
 
   def stdin_program?(reader, args)
