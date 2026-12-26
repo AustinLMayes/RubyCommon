@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require 'digest'
 require 'json'
 require 'time'
 require_relative 'session_ledger'
@@ -116,10 +117,11 @@ module HookIO
 
   def self.record(decision, guard, reason)
     seen = seen_payload
-    SessionLedger.append(ENV['HOOK_LEDGER_DIR'] || File.join(Dir.home, '.cache', 'hook-ledger'),
-                         { at: Time.now.utc.iso8601, guard: guard.to_s.tr('-', '_'), decision: decision, session: seen['session_id'],
-                           tool: seen['tool_name'], event: seen['hook_event_name'], reason: reason },
-                         file: 'decisions.jsonl')
+    row = { at: Time.now.utc.iso8601, guard: guard.to_s.tr('-', '_'), decision: decision, session: seen['session_id'],
+            tool: seen['tool_name'], event: seen['hook_event_name'], reason: reason }
+    digest = input_digest(seen)
+    row[:input] = digest if digest
+    SessionLedger.append(ENV['HOOK_LEDGER_DIR'] || File.join(Dir.home, '.cache', 'hook-ledger'), row, file: 'decisions.jsonl')
   rescue StandardError
     nil
   end
@@ -145,6 +147,12 @@ module HookIO
     exit ALLOW
   end
   private_class_method :decide!
+
+  # Never the input itself: it can hold a secret, and the ledger only needs to tell two calls apart.
+  def self.input_digest(payload)
+    input = payload['tool_input']
+    Digest::SHA256.hexdigest(JSON.generate(input))[0, 12] unless input.nil? || input == {}
+  end
 
   def self.tool_input(payload)
     value = payload['tool_input']

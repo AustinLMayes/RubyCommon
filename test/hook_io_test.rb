@@ -79,7 +79,24 @@ class HookIOContractTest < Minitest::Test
   end
 
   def row(decision, reason, guard: 'g') = { 'guard' => guard, 'decision' => decision, 'session' => 's1', 'tool' => 'Bash',
-                                             'event' => 'PreToolUse', 'reason' => reason }
+                                             'event' => 'PreToolUse', 'reason' => reason, 'input' => LS }
+
+  LS = Digest::SHA256.hexdigest('{"command":"ls"}')[0, 12]
+
+  def test_two_calls_log_different_digests_and_never_the_input
+    hook("#{TEE}HookIO.block!('g', 'no.')", stdin: BASH)
+    hook("#{TEE}HookIO.block!('g', 'no.')", stdin: BASH.sub('"ls"', '"cat secret-token-123"'))
+    digests = ledger.map { |r| r['input'] }
+    assert_equal 2, digests.uniq.length
+    assert digests.all? { |d| d.match?(/\A\h{12}\z/) }
+    refute_includes File.read(File.join(@ledger, 'decisions.jsonl')), 'secret-token-123'
+  end
+
+  def test_a_payload_with_no_tool_input_logs_no_digest
+    hook("#{TEE}HookIO.block!('g', 'no.')", stdin: '{"session_id":"s1","hook_event_name":"Stop"}')
+    assert_equal [{ 'guard' => 'g', 'decision' => 'block', 'session' => 's1', 'tool' => nil, 'event' => 'Stop', 'reason' => 'no.' }],
+                 ledger
+  end
 
   def test_each_decision_writes_one_row_with_the_session_and_tool
     hook("#{TEE}HookIO.block!('g', 'no.')", stdin: BASH)
