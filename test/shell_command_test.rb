@@ -429,6 +429,13 @@ class ShellCommandTest < Minitest::Test
     assert_equal ['cat', '<(git push origin main)', '>(tee a b)'], ShellCommand.new('cat <(git push origin main) >(tee a b)').tokens
   end
 
+  def test_a_parameter_expansion_is_one_word
+    assert_equal ['c=${p%%|*}', ';', 'echo', '"$c"'], ShellCommand.new('c=${p%%|*}; echo "$c"').tokens
+    assert_equal ['echo', '${a:-${b;c}}x', '|', 'cat'], ShellCommand.new('echo ${a:-${b;c}}x | cat').tokens
+    assert_equal ['echo', "${a:-'}'}", '&&', 'ls'], ShellCommand.new("echo ${a:-'}'} && ls").tokens
+    assert_equal [%w[echo {a,b}], %w[ls]], ShellCommand.new('echo {a,b}; ls').commands
+  end
+
   def test_a_heredoc_knows_whether_its_delimiter_was_quoted
     docs = ShellCommand.new("cat <<A <<'B' <<\"C\"\na\nA\nb\nB\nc\nC").heredocs
     assert_equal [false, true, true], docs.map(&:quoted)

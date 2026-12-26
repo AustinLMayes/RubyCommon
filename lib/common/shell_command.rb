@@ -780,6 +780,8 @@ class ShellCommand
             buf << read_subshell
           elsif c == '$' && @s[@i + 1] == "'"
             buf << read_ansi
+          elsif c == '$' && @s[@i + 1] == '{'
+            buf << read_parameter
           else
             buf << c
             @i += 1
@@ -833,6 +835,36 @@ class ShellCommand
       start = @i
       @i = ShellCommand.ansi_end(@s, @i + 2) + 1
       @s[start...@i]
+    end
+
+    def read_parameter
+      buf = +@s[@i, 2]
+      @i += 2
+      depth = 1
+      while @i < @s.length && depth.positive?
+        c = @s[@i]
+        case c
+        when "'" then buf << read_single
+        when '"', '`' then buf << read_double
+        when '$'
+          if @s[@i + 1] == '('
+            buf << read_subshell
+          elsif @s[@i + 1] == '{'
+            buf << read_parameter
+          else
+            buf << c
+            @i += 1
+          end
+        when '\\'
+          buf << @s[@i, 2]
+          @i += 2
+        else
+          depth -= 1 if c == '}'
+          buf << c
+          @i += 1
+        end
+      end
+      buf
     end
 
     def read_subshell
