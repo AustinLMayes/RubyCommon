@@ -7,21 +7,26 @@ require 'uri'
 require_relative 'tailnet'
 
 module Notify
+  PRIORITIES = { normal: nil, time_sensitive: '4', critical: '5' }.freeze
+
   class << self
     attr_writer :poster, :wait
 
     def configured?(env = ENV) = !topic(env).empty?
 
-    def push(title, body = '', click: nil, tags: nil, env: ENV)
+    def push(title, body = '', click: nil, tags: nil, level: :normal, actions: [], env: ENV)
       return false unless configured?(env)
 
-      headers = { 'Title' => "#{title} · #{machine(env)}", 'Click' => click, 'Tags' => Array(tags).join(',') }.reject { |_, v| v.to_s.empty? }
+      headers = { 'Title' => "#{title} · #{machine(env)}", 'Click' => click, 'Tags' => Array(tags).join(','),
+                  'Priority' => PRIORITIES.fetch(level), 'Actions' => buttons(actions) }.reject { |_, v| v.to_s.empty? }
       headers['Authorization'] = "Bearer #{env['AX_NTFY_TOKEN']}" unless env['AX_NTFY_TOKEN'].to_s.empty?
       uri = URI(topic(env))
-      return true if poster.call(uri, body.to_s, headers)
-
-      wait.call
-      poster.call(uri, body.to_s, headers)
+      answer = poster.call(uri, body.to_s, headers)
+      unless answer
+        wait.call
+        answer = poster.call(uri, body.to_s, headers)
+      end
+      answer ? answer != :refused : false
     end
 
     def console(path = '/', env: ENV)
@@ -59,13 +64,19 @@ module Notify
 
     def post(uri, body, headers)
       Net::HTTP.start(uri.host, uri.port, use_ssl: uri.scheme == 'https', open_timeout: 5, read_timeout: 5) do |http|
-        taken?(http.post(uri.request_uri, body.b, headers).code.to_i)
+        outcome(http.post(uri.request_uri, body.b, headers).code.to_i)
       end
     rescue StandardError
       false
     end
 
     # Only a dead network, a 5xx or ntfy.sh's rate limit is worth retrying, any other 4xx would fail the same way every time.
-    def taken?(code) = code < 500 && code != 429
+    def outcome(code)
+      return true if code.between?(200, 299)
+
+      code >= 500 || code == 429 ? false : :refused
+    end
+
+    def buttons(actions) = actions.empty? ? nil : JSON.generate(actions, ascii_only: true)
   end
 end

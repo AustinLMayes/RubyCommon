@@ -94,11 +94,54 @@ def test_no_topic_never_retries
   assert_empty @posts
 end
 
-  def test_rate_limited_or_5xx_is_not_taken_but_other_4xx_is
-    assert Notify.send(:taken?, 200)
-    assert Notify.send(:taken?, 400)
-    refute Notify.send(:taken?, 429)
-    refute Notify.send(:taken?, 503)
+  def test_a_level_sets_the_priority_and_a_normal_push_sends_none
+    { time_sensitive: '4', critical: '5', normal: nil }.each do |level, priority|
+      Notify.push('x', level: level, env: ENV_ON)
+      assert_equal [level, priority], [level, @posts.last[2]['Priority']]
+    end
+  end
+
+  def test_actions_go_as_one_line_of_ascii_json
+    approve = { action: 'http', label: "Approve\n“now”", url: 'http://mac:4599/a', headers: { 'X-Token' => 't' }, clear: true }
+    open = { action: 'view', label: 'Open', url: 'http://mac:4599/now' }
+    Notify.push('x', actions: [approve, open], env: ENV_ON)
+    sent = @posts.first[2]['Actions']
+    assert_equal JSON.parse(JSON.generate([approve, open])), JSON.parse(sent)
+    assert sent.ascii_only? && sent.lines.one?, sent
+  end
+
+  def ntfy_answering(*codes, **options)
+    Notify.poster = nil
+    Notify.wait = -> {}
+    server = TCPServer.new('127.0.0.1', 0)
+    heard = []
+    listener = Thread.new { codes.each { |code| answer(server.accept, code, heard) } }
+    [Notify.push('x', 'hi', **options, env: NO_PROFILE.merge('AX_NTFY_URL' => "http://127.0.0.1:#{server.addr[1]}/t")), heard]
+  ensure
+    listener&.kill
+    server&.close
+  end
+
+  def answer(client, code, heard)
+    heard << client.gets("\r\n\r\n")
+    client.read(heard.last[/^content-length: (\d+)/i, 1].to_i)
+    client.write("HTTP/1.1 #{code} x\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+  ensure
+    client.close
+  end
+
+  def test_only_a_2xx_is_delivered_and_only_a_429_or_5xx_is_tried_again
+    { [200] => [true, 1], [301, 200] => [false, 1], [400, 200] => [false, 1], [401, 200] => [false, 1], [403, 200] => [false, 1],
+      [429, 200] => [true, 2], [503, 200] => [true, 2], [503, 403] => [false, 2], [503, 503] => [false, 2] }.each do |codes, expected|
+      delivered, heard = ntfy_answering(*codes)
+      assert_equal expected, [delivered, heard.size], codes.inspect
+    end
+  end
+
+  def test_the_priority_and_actions_reach_ntfy
+    _, heard = ntfy_answering(200, level: :critical, actions: [{ action: 'view', label: 'Open', url: 'http://mac/' }])
+    assert_match(/^priority: 5\r$/i, heard.first)
+    assert_match(/^actions: \[\{"action":"view".*\}\]\r$/i, heard.first)
   end
 
   def test_console_link_is_the_given_url_without_asking_tailscale
