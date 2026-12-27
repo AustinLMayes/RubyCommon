@@ -132,10 +132,21 @@ end
 
   def test_only_a_2xx_is_delivered_and_only_a_429_or_5xx_is_tried_again
     { [200] => [true, 1], [301, 200] => [false, 1], [400, 200] => [false, 1], [401, 200] => [false, 1], [403, 200] => [false, 1],
-      [429, 200] => [true, 2], [503, 200] => [true, 2], [503, 403] => [false, 2], [503, 503] => [false, 2] }.each do |codes, expected|
+      [202] => [true, 1], [429, 200] => [true, 2], [500, 200] => [true, 2], [503, 200] => [true, 2], [503, 403] => [false, 2], [503, 503] => [false, 2] }.each do |codes, expected|
       delivered, heard = ntfy_answering(*codes)
       assert_equal expected, [delivered, heard.size], codes.inspect
     end
+  end
+
+  def test_a_dead_network_is_tried_again_once_and_never_raises
+    server = TCPServer.new('127.0.0.1', 0)
+    port = server.addr[1]
+    server.close
+    waits = 0
+    Notify.poster = nil
+    Notify.wait = -> { waits += 1 }
+    assert_equal false, Notify.push('x', env: NO_PROFILE.merge('AX_NTFY_URL' => "http://127.0.0.1:#{port}/t"))
+    assert_equal 1, waits
   end
 
   def test_the_priority_and_actions_reach_ntfy
