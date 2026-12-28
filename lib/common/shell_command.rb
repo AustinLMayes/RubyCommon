@@ -39,7 +39,7 @@ class ShellCommand
   SHELLS = %w[bash sh zsh ksh dash csh tcsh fish].freeze
   PIPE_SHELLS = (SHELLS + %w[ssh sshpass]).freeze
   REDIRECT = /\A\d*(?:[<>]+&?|&>)\S/.freeze
-  REDIRECT_OP = /\A\d*(?:<<-|[<>]+&?)/.freeze
+  REDIRECT_OP = /\A(?:\d*(?:<<-|[<>]+&?)|&>>?)[|!]?/.freeze
   PROCESS_SUB = /\A[<>]\(/.freeze
   ANSI = /\$'((?:\\.|[^'\\])*)'/m.freeze
   ANSI_ESCAPES = { 'n' => "\n", 't' => "\t", 'r' => "\r", 'e' => "\e", 'a' => "\a", 'b' => "\b", 'f' => "\f", 'v' => "\v" }.freeze
@@ -351,7 +351,7 @@ class ShellCommand
   end
 
   def moves?
-    commands.any? { |c| %w[cd pushd popd].include?(ShellCommand.command_name(unquote(ShellCommand.strip_prefix(c).first.to_s))) }
+    commands.any? { |c| %w[cd pushd popd].include?(typed_name(c)) }
   end
 
   def wrapper_options(toks)
@@ -404,31 +404,35 @@ class ShellCommand
       toks[-1] = toks[-1][0, toks[-1].length - closes] if closes.positive?
       toks[-1] = '' if toks[-1].match?(/\A\}+\z/)
       toks = toks.reject(&:empty?).drop_while { |t| KEYWORDS.include?(t) }
-      words = ShellCommand.strip_prefix(toks)
-      split, chdir = wrapper_options(toks)
+      indexes = word_indexes(toks)
+      bare = toks.values_at(*indexes)
+      bare_words = ShellCommand.strip_prefix(bare)
+      word_at = indexes[bare.length - bare_words.length] || toks.length
+      words = toks[word_at..]
+      split, chdir = wrapper_options(bare)
       if words.empty? && split.nil?
         closes.times { dir = subshells.pop if subshells.any? }
         next nested
       end
 
       name = ShellCommand.command_name(unquote(words.first.to_s))
-      shell_at = words.index { |w| SHELLS.include?(ShellCommand.command_name(unquote(w))) }
-      code = shell_at && ShellCommand.inline_code(words[shell_at..], SHELL_CODE_FLAG)
+      shell_at = bare_words.index { |w| SHELLS.include?(ShellCommand.command_name(unquote(w))) }
+      code = shell_at && ShellCommand.inline_code(bare_words[shell_at..], SHELL_CODE_FLAG)
       code ||= split
       here = chdir ? moved_dir(chdir, dir, walk) : dir
       unsure = %w[| &].include?(after) || %w[| ||].include?(before) || (before == '&&' && after != '&&')
       result = nested + if %w[cd pushd popd].include?(name)
                  pushed << dir if name == 'pushd'
-                 target = name == 'popd' ? pushed.pop : cd_target(words, dir, walk, known)
+                 target = name == 'popd' ? pushed.pop : cd_target(bare_words, dir, walk, known)
                  dir = unsure ? nil : target
                  []
                elsif (name == 'eval' || code) && depth >= hops
                  [too_deep(toks, here)]
                elsif GIT_WORDS.include?(name)
-                 moved = toks[0, toks.length - words.length].any? { |t| t.match?(REPO_ENV) }
+                 moved = toks[0, word_at].any? { |t| t.match?(REPO_ENV) }
                  unresolved = 'a GIT_DIR / GIT_CONFIG style variable moves the repository this guard would read' if moved
-                 unresolved ||= xargs_fed(toks[0, toks.length - words.length], words)
-                 site = { segment: toks, cwd: here, at: toks.length - words.length + 1, nested: depth.positive? }
+                 unresolved ||= xargs_fed(toks[0, word_at], words)
+                 site = { segment: toks, cwd: here, at: word_at + 1, nested: depth.positive? }
                  resolve_git(words[1..], here, [], unresolved, hops: hops, walk: walk, depth: depth, site: site, typed: true,
                                                                subs: subs, vars: known, &other)
                elsif name == 'eval'
@@ -493,24 +497,27 @@ class ShellCommand
   end
 
   def resolve_git(args, dir, overrides, unresolved, hops:, walk:, depth:, site:, typed: false, subs: false, vars: {}, &other)
+    indexes = typed ? word_indexes(args) : args.each_index.to_a
+    words = args.values_at(*indexes)
     i = 0
-    while i < args.length
-      tok = unquote(args[i])
+    while i < words.length
+      tok = unquote(words[i])
       opt, inline = tok.start_with?('--') ? tok.split('=', 2) : [tok, nil]
       kind = GIT_OPTIONS[opt]
       break if kind.nil? && !tok.start_with?('-')
 
-      value = inline || unquote(args[i + 1])
+      value = inline || unquote(words[i + 1])
       case kind
-      when :dir then dir = dir && Paths.canonical(inline || unquote(expand(args[i + 1], vars)), base: dir, walk: walk)
+      when :dir then dir = dir && Paths.canonical(inline || unquote(expand(words[i + 1], vars)), base: dir, walk: walk)
       when :override then overrides += [value]
       when :mover then unresolved ||= "`git #{tok}` moves the repository this guard would read"
       end
       i += kind.nil? || inline ? 1 : 2
     end
-    site = site.merge(at: site[:at] + i) if typed
-    sub = args[i] && unquote(args[i])
-    rest = args[(i + 1)..] || []
+    sub = words[i] && unquote(words[i])
+    sub_at = indexes[i] || args.length
+    site = site.merge(at: site[:at] + sub_at) if typed
+    rest = args[(sub_at + 1)..] || []
     site = site.merge(typed: typed)
     if sub&.match?(/[$`*?\[]/)
       return [invocation(sub, rest, dir, overrides, unresolved || 'its git subcommand is only known when it runs', site)]
@@ -545,11 +552,15 @@ class ShellCommand
                       at: sub && site[:at], cwd: site[:cwd], nested: site[:nested])
   end
 
-  def without_redirects(toks)
-    toks.reject.with_index do |tok, i|
-      (tok.match?(REDIRECT_OP) && !tok.match?(PROCESS_SUB)) || (i.positive? && toks[i - 1].match?(/#{REDIRECT_OP}\z/))
+  def without_redirects(toks) = toks.values_at(*word_indexes(toks))
+
+  def word_indexes(toks)
+    toks.each_index.reject do |i|
+      (toks[i].match?(REDIRECT_OP) && !toks[i].match?(PROCESS_SUB)) || (i.positive? && toks[i - 1][REDIRECT_OP] == toks[i - 1])
     end
   end
+
+  def typed_name(toks) = ShellCommand.command_name(unquote(ShellCommand.strip_prefix(without_redirects(toks)).first.to_s))
 
   def too_deep(segment, dir)
     GitInvocation.new(args: [], raw_args: [], dir: dir, overrides: [], unresolved: 'it nests shells or substitutions too deep to read',
@@ -566,7 +577,7 @@ class ShellCommand
       end
       return
     end
-    return vars.clear if SOURCING.include?(ShellCommand.command_name(unquote(ShellCommand.strip_prefix(words).first.to_s)))
+    return vars.clear if SOURCING.include?(typed_name(words))
 
     vars.delete_if { |name, _| raw_tokens.any? { |t| t.match?(/(?<![$\w{])#{name}(?!\w)/) } }
   end
@@ -756,7 +767,7 @@ class ShellCommand
         return two
       end
       one = @s[@i]
-      if [';', '|', '&', "\n"].include?(one)
+      if [';', '|', '&', "\n"].include?(one) && !(two == '&>' && @s[@i + 2] != '(')
         @i += 1
         return one
       end
@@ -767,8 +778,9 @@ class ShellCommand
       buf = +''
       while @i < @s.length
         c = @s[@i]
-        break if [' ', "\t", ';', '|', '&', "\n"].include?(c) && !(c == '&' && buf.match?(/\A\d*[<>]+\z/))
-        break if ['<', '>'].include?(c) && @s[@i + 1] != '(' && !buf.match?(/\A\d*[<>]*\z/)
+        break if [' ', "\t", ';', '|', '&', "\n"].include?(c) &&
+                 !(c == '&' && buf.match?(/\A(?:\d*[<>]+)?\z/)) && !(c == '|' && buf.match?(/\A(?:\d*>>?&?|&>>?)\z/))
+        break if ['<', '>'].include?(c) && @s[@i + 1] != '(' && !buf.match?(/\A(?:\d*|&)[<>]*\z/)
 
         case c
         when "'" then buf << read_single

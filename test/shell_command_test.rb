@@ -387,6 +387,51 @@ class ShellCommandTest < Minitest::Test
     end
   end
 
+  REDIRECTS = ['2>/dev/null', '2> /dev/null', '>/dev/null 2>&1', '&>/dev/null', '&>> /dev/null', '>|/dev/null', '>| /dev/null',
+               '< in', '<<< "a b"', '2> >(tee log)'].freeze
+
+  def test_git_invocation_reads_past_a_redirect_before_its_subcommand
+    with_repo do |dir|
+      real = File.realpath(dir)
+      REDIRECTS.each do |redirect|
+        ["git #{redirect} push origin x", "git -C #{dir} #{redirect} push origin x", "git -C #{redirect} #{dir} push origin x",
+         "#{redirect} git push origin x", "FOO=1 #{redirect} git push origin x", "sudo #{redirect} -u me git push origin x",
+         "(#{redirect} git push origin x)", "env #{redirect} -C #{dir} git push origin x"].each do |cmd|
+          found = invocations(cmd, dir)
+          assert_equal [['push', %w[origin x], real]], found.map { |i| [i[:sub], i[:args], File.realpath(i[:dir])] }, cmd
+          assert_equal 'push', found.first[:segment][found.first[:at]], cmd
+        end
+      end
+      assert_equal %w[-u origin HEAD], invocations('git 2>/dev/null pu', dir).first[:args]
+    end
+  end
+
+  def test_a_redirect_before_a_cd_an_eval_or_a_shells_code_is_read_past
+    with_repo do |dir|
+      real = File.realpath(dir)
+      ["2>/dev/null cd #{dir} && git push", "cd 2>/dev/null #{dir} && git push", "cd #{dir} &>/dev/null && git push",
+       "2>/dev/null eval 'cd #{dir} && git push'", "bash -c 2>/dev/null 'cd #{dir} && git push'"].each do |cmd|
+        assert_equal [['push', real]], invocations(cmd, Dir.home).map { |i| [i[:sub], i[:dir]] }, cmd
+      end
+      assert_nil invocations("eval '2>/dev/null cd #{dir}'; git push", dir).first[:dir]
+    end
+  end
+
+  def test_the_block_gets_other_commands_from_their_command_word
+    seen = []
+    ShellCommand.new('2>/dev/null rm -rf x 2>&1; >out').git_invocations(dir: Dir.home) { |words, _, toks| seen << [words, toks] }
+    assert_equal [[%w[rm -rf x 2>&1], %w[2>/dev/null rm -rf x 2>&1]]], seen
+  end
+
+  def test_a_quoted_redirect_or_a_process_substitution_before_the_subcommand_stays_a_word
+    with_repo do |dir|
+      assert_equal '2>&1', invocations('git "2>&1" push', dir).first[:sub]
+      assert_equal '<(echo x)', invocations('git <(echo x) push', dir).first[:sub]
+      assert_empty invocations('"2>&1" git push', dir)
+      assert_empty invocations('<(echo x) git push', dir)
+    end
+  end
+
   def test_git_invocation_keeps_a_quoted_redirect_and_a_process_substitution_in_args
     with_repo do |dir|
       assert_equal ['-m', '2>&1', '> x'], invocations(%(git commit -m "2>&1" '> x'), dir).first[:args]
@@ -826,5 +871,10 @@ end
 def test_an_ampersand_after_a_redirect_is_not_a_separator
   assert_equal [['git', 'merge', 'x', '2>&1'], %w[tail -5], ['echo', '>&2'], ['cat', '<&3']],
                ShellCommand.new('git merge x 2>&1 | tail -5; echo >&2; cat <&3').commands
+end
+
+def test_an_ampersand_or_a_pipe_inside_a_redirect_is_not_a_separator
+  assert_equal [%w[a &>x b], %w[a &>> x], %w[a >|x b], %w[a 2>>| x]], ShellCommand.new('a&>x b; a &>> x; a >|x b; a 2>>| x').commands
+  assert_equal %w[a & b | c && d >x & e || f |], ShellCommand.new('a & b|c&&d >x& e||f|').tokens
 end
 end
