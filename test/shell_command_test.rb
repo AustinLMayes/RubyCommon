@@ -375,6 +375,26 @@ class ShellCommandTest < Minitest::Test
     end
   end
 
+  def test_git_invocation_leaves_redirects_out_of_args
+    with_repo do |dir|
+      ['2>&1', '>/dev/null', '2>/dev/null', '&>/dev/null', '> /dev/null 2>&1', '2> /dev/null', '>& /dev/null', '>| out',
+       '< in', "<<'EOF'\nx\nEOF", "<<- EOF\nx\nEOF", '<<< "a b"', '> >(tee log)', '2>&1 | tail -1'].each do |redirect|
+        assert_equal %w[--ff-only origin/main], invocations("git merge --ff-only origin/main #{redirect}", dir).first[:args], redirect
+      end
+      assert_equal %w[--ff-only origin/main], invocations('git merge 2>&1 --ff-only >log origin/main', dir).first[:args]
+      assert_equal %w[origin/main 2>&1], invocations('git merge origin/main 2>&1', dir).first[:raw_args]
+      assert_equal %w[-u origin HEAD], invocations('git pu 2>&1', dir).first[:args]
+    end
+  end
+
+  def test_git_invocation_keeps_a_quoted_redirect_and_a_process_substitution_in_args
+    with_repo do |dir|
+      assert_equal ['-m', '2>&1', '> x'], invocations(%(git commit -m "2>&1" '> x'), dir).first[:args]
+      assert_equal ['-F', '<(echo hi)'], invocations('git commit -F <(echo hi)', dir).first[:args]
+      assert_equal ['-u', 'origin', 'HEAD', '2>&1'], invocations('git pu "2>&1"', dir).first[:args]
+    end
+  end
+
   def test_git_invocation_flags_a_repo_mover_but_still_reads_the_subcommand
     with_repo do |dir|
       found = invocations('git --git-dir=/x status', dir).first

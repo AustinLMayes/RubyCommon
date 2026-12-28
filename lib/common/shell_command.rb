@@ -39,6 +39,8 @@ class ShellCommand
   SHELLS = %w[bash sh zsh ksh dash csh tcsh fish].freeze
   PIPE_SHELLS = (SHELLS + %w[ssh sshpass]).freeze
   REDIRECT = /\A\d*(?:[<>]+&?|&>)\S/.freeze
+  REDIRECT_OP = /\A\d*(?:<<-|[<>]+&?)/.freeze
+  PROCESS_SUB = /\A[<>]\(/.freeze
   ANSI = /\$'((?:\\.|[^'\\])*)'/m.freeze
   ANSI_ESCAPES = { 'n' => "\n", 't' => "\t", 'r' => "\r", 'e' => "\e", 'a' => "\a", 'b' => "\b", 'f' => "\f", 'v' => "\v" }.freeze
   INLINE_CODE_FLAG = /\A-{1,2}(c|e|E|eval|command)\z/.freeze
@@ -509,6 +511,7 @@ class ShellCommand
     site = site.merge(at: site[:at] + i) if typed
     sub = args[i] && unquote(args[i])
     rest = args[(i + 1)..] || []
+    site = site.merge(typed: typed)
     if sub&.match?(/[$`*?\[]/)
       return [invocation(sub, rest, dir, overrides, unresolved || 'its git subcommand is only known when it runs', site)]
     end
@@ -519,7 +522,7 @@ class ShellCommand
     too_deep = "git alias `#{sub}` nests too deep to follow"
     return [invocation(sub, rest, dir, overrides, unresolved || too_deep, site)] if depth >= hops
 
-    plain = rest.map { |a| unquote(a) }
+    plain = (typed ? without_redirects(rest) : rest).map { |a| unquote(a) }
     if body.start_with?('!')
       shell = [body[1..], *plain.map { |a| Shellwords.escape(a) }].join(' ')
       return ShellCommand.new(shell).walk_git(dir, hops: hops, walk: walk, depth: depth + 1, subs: subs, &other)
@@ -536,9 +539,16 @@ class ShellCommand
   private
 
   def invocation(sub, rest, dir, overrides, unresolved, site)
-    GitInvocation.new(sub: sub, args: rest.map { |a| unquote(a) }, raw_args: rest, dir: dir,
+    args = site[:typed] ? without_redirects(rest) : rest
+    GitInvocation.new(sub: sub, args: args.map { |a| unquote(a) }, raw_args: rest, dir: dir,
                       overrides: overrides, unresolved: unresolved, segment: site[:segment],
                       at: sub && site[:at], cwd: site[:cwd], nested: site[:nested])
+  end
+
+  def without_redirects(toks)
+    toks.reject.with_index do |tok, i|
+      (tok.match?(REDIRECT_OP) && !tok.match?(PROCESS_SUB)) || (i.positive? && toks[i - 1].match?(/#{REDIRECT_OP}\z/))
+    end
   end
 
   def too_deep(segment, dir)
