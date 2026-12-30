@@ -40,10 +40,7 @@ module Notify
       name.empty? ? Socket.gethostname.split('.').first : name
     end
 
-    def reachable_address
-      ips = Socket.ip_address_list.select(&:ipv4?).reject(&:ipv4_loopback?).map(&:ip_address)
-      ips.find { |ip| Tailnet.address?(ip) } || ips.first || '127.0.0.1'
-    end
+    def reachable_address = Socket.ip_address_list.select(&:ipv4?).map(&:ip_address).find { |ip| Tailnet.address?(ip) } || '127.0.0.1'
 
     private
 

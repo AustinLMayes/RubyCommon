@@ -165,8 +165,14 @@ end
     assert_equal 'http://studio.tail1.ts.net:4599/now', Notify.console('/now', env: {})
   end
 
-  def test_console_link_falls_back_to_this_machines_address_without_a_tailnet_name
+  def test_console_link_without_a_tailnet_name_falls_back_to_the_tailnet_address_then_loopback
     tailscale('Stopped')
-    assert_match %r{\Ahttp://[\d.]+:4599/task/x\z}, Notify.console('/task/x', env: {})
+    real = Socket.method(:ip_address_list)
+    { %w[127.0.0.1 192.168.1.5 100.64.0.7] => '100.64.0.7', %w[127.0.0.1 192.168.1.5] => '127.0.0.1' }.each do |ips, host|
+      Socket.define_singleton_method(:ip_address_list) { ips.map { |ip| Addrinfo.ip(ip) } }
+      assert_equal "http://#{host}:4599/task/x", Notify.console('/task/x', env: {})
+    end
+  ensure
+    Socket.define_singleton_method(:ip_address_list, real)
   end
 end
