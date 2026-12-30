@@ -43,6 +43,16 @@ class HookIOTest < Minitest::Test
     assert_equal "a\nd\na\n", after
   end
 
+  def test_new_text_goes_in_literally
+    File.write(@path, 'a b c')
+    edit = { 'old_string' => 'b', 'new_string' => "\\` \\' \\0 \\\\" }
+    after = "a #{edit['new_string']} c"
+    { 'Edit' => [edit, edit.merge('replace_all' => true)],
+      'MultiEdit' => [{ 'edits' => [edit] }, { 'edits' => [edit.merge('replace_all' => true)] }] }.each do |tool, inputs|
+      inputs.each { |input| assert_equal ['a b c', after], HookIO.before_after(tool, input, @path), "#{tool} #{input}" }
+    end
+  end
+
   def test_multi_edit_without_an_edits_array_changes_nothing
     assert_equal ["a\nb\na\n", "a\nb\na\n"], HookIO.before_after('MultiEdit', { 'edits' => 'x' }, @path)
   end

@@ -178,7 +178,7 @@ module HookIO
   def self.apply_edit(text, edit)
     from = edit['old_string'].to_s
     to = edit['new_string'].to_s
-    edit['replace_all'] ? text.gsub(from, to) : text.sub(from, to)
+    edit['replace_all'] ? text.gsub(from) { to } : text.sub(from) { to }
   end
   private_class_method :apply_edit
 end
