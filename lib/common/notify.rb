@@ -13,7 +13,7 @@ module Notify
   Failure = Struct.new(:http, :code, :error) do
     def limited? = http == 429
 
-    def passing? = http.nil? || http >= 500 || limited?
+    def retryable? = http.nil? || http >= 500 || limited?
 
     def to_s
       return "no answer (#{error})" unless http
@@ -39,9 +39,12 @@ module Notify
         wait.call(answer.is_a?(Failure) && answer.limited? ? LIMIT_REFILL : 5)
         answer = attempt(uri, body.to_s, headers, env)
       end
-      return !!answer && answer != :refused unless answer.is_a?(Failure)
+      return !!answer unless answer.is_a?(Failure)
 
       yield answer if block_given?
+      false
+    rescue URI::InvalidURIError => e
+      yield Failure.new(nil, nil, e.class.name) if block_given?
       false
     end
 
@@ -93,7 +96,7 @@ module Notify
     def again?(answer, retry_limited)
       return !answer unless answer.is_a?(Failure)
 
-      answer.passing? && (retry_limited || !answer.limited?)
+      answer.retryable? && (retry_limited || !answer.limited?)
     end
 
     def log_limited(failure, env)
@@ -118,9 +121,9 @@ module Notify
     end
 
     def scrub(text, secrets)
-      unlinked = text.gsub(%r{\S+://\S+}, '[link]')
+      unlinked = text.scrub.gsub(%r{\S+://\S+}, '[link]')
       whole = secrets.reject(&:empty?).map { |secret| /(?<![\w-])#{Regexp.escape(secret)}(?![\w-])/ }
-      whole.reduce(unlinked) { |said, secret| said.gsub(secret, '[hidden]') }.gsub(/\s+/, ' ')[0, 200]
+      whole.reduce(unlinked) { |said, secret| said.gsub(secret, '[hidden]') }.gsub(/[\s\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/, ' ')[0, 200]
     end
 
     def buttons(actions) = actions.empty? ? nil : JSON.generate(actions, ascii_only: true)

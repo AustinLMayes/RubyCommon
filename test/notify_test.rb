@@ -126,14 +126,50 @@ end
     end
   end
 
-  def test_every_429_is_logged_with_its_time_even_when_the_retry_gets_through
+  def test_every_429_is_logged_with_its_time_whoever_retries_it
     lines = logged do |env|
       refusing(LIMITED, true)
       assert Notify.push('a secret title', click: 'https://github.com/x/y/pull/1', env: env)
+      refusing(LIMITED, LIMITED)
+      Notify.push('x', env: env)
+      refusing(LIMITED)
+      Notify.push('x', retry_limited: false, env: env)
     end
-    assert_equal 1, lines.size, lines.inspect
+    assert_equal 4, lines.size, lines.inspect
     assert_match(/\A\[\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\] ntfy: HTTP 429, 42901: limit reached: too many requests \(.+, pid #{Process.pid}\)\z/, lines.first)
-    ['ax-test', 'tk_hidden', 'github.com', 'secret title'].each { |kept_out| refute_includes lines.first, kept_out }
+    ['ax-test', 'tk_hidden', 'github.com', 'secret title'].each { |kept_out| refute_includes lines.join, kept_out }
+  end
+
+  def test_the_log_is_the_ax_daemons_own
+    logs = RUBY_PLATFORM.include?('darwin') ? 'Library/Logs' : '.local/state/ax'
+    assert_equal "/h/#{logs}/claude_cron.log", Notify.log_path('HOME' => '/h')
+  end
+
+  def logged_sender(*argv)
+    real = ARGV.dup
+    ARGV.replace(argv)
+    lines = logged do |env|
+      refusing(LIMITED, true)
+      Notify.push('x', env: env)
+    end
+    lines.first[/\((.*), pid \d+\)\z/, 1]
+  ensure
+    ARGV.replace(real)
+  end
+
+  def test_the_logged_sender_is_the_program_and_its_verb_and_never_a_value
+    program = File.basename($PROGRAM_NAME)
+    assert_equal "#{program} notify send", logged_sender('notify', 'send', '--body', 'secret words')
+    assert_equal "#{program} notify", logged_sender('notify', 'https://secret.example/x')
+    assert_equal "#{program} office stream", logged_sender('office', 'stream', 'run', 'secretword')
+    assert_equal program, logged_sender('pr_store.json')
+  end
+
+  def test_an_address_that_does_not_parse_says_so_without_printing_it
+    why = nil
+    env = ENV_ON.merge('AX_NTFY_URL' => 'https://ntfy.invalid/my topic')
+    delivered = Notify.push('x', env: env) { |failure| why = failure.to_s }
+    assert_equal [false, 'no answer (URI::InvalidURIError)', []], [delivered, why, @posts]
   end
 
   def test_only_a_429_is_logged
@@ -224,6 +260,17 @@ end
     said = JSON.generate(code: 40_018, error: "bad topic s3cret-topic for tk_hidden at https://mac.tail1.ts.net/now\nand ntfy://s3cret-topic")
     reason = reason_for(400, said, topic: 's3cret-topic', token: 'tk_hidden')
     assert_equal 'HTTP 400, 40018: bad topic [hidden] for [hidden] at [link] and [link]', reason
+  end
+
+  def test_ntfys_words_come_out_as_one_printable_line_of_200_characters_at_most
+    said = JSON.generate(code: 40_000, error: "a\e[2Jb\u202Ec\u2028d\u009Be\a f")
+    assert_equal 'HTTP 400, 40000: a [2Jb c d e f', reason_for(400, said)
+    assert_equal "HTTP 400, #{'x' * 200}", reason_for(400, JSON.generate(code: 'forty', error: 'x' * 300))
+  end
+
+  def test_a_bad_byte_in_ntfys_words_keeps_the_code
+    said = %({"code":42901,"error":"limit \xFF reached"}).b
+    assert_equal "HTTP 429, 42901: limit \uFFFD reached", reason_for(429, said)
   end
 
   def test_only_a_2xx_is_delivered_and_only_a_429_or_5xx_is_tried_again
