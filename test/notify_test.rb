@@ -1,13 +1,14 @@
 # frozen_string_literal: true
 
 require 'minitest/autorun'
+require 'fileutils'
 require 'json'
 require 'tmpdir'
 require_relative '../lib/common/command'
 require_relative '../lib/common/notify'
 
 class NotifyTest < Minitest::Test
-  NO_PROFILE = { 'AX_MACHINE_FILE' => '/nonexistent/machine.json' }.freeze
+  NO_PROFILE = { 'AX_MACHINE_FILE' => '/nonexistent/machine.json', 'HOME' => '/nonexistent' }.freeze
   ENV_ON = { 'AX_NTFY_URL' => 'https://ntfy.sh/ax-test', 'AX_NTFY_TOKEN' => 'tk', **NO_PROFILE }.freeze
   HOST = Socket.gethostname.split('.').first
   OK = Struct.new(:ok) { def success? = ok }
@@ -72,9 +73,82 @@ def test_unreadable_profile_falls_back_to_the_short_hostname
 end
 
 def refusing(*answers)
-  Notify.wait = -> {}
+  @waits = []
+  Notify.wait = ->(seconds) { @waits << seconds }
   Notify.poster = ->(*post) { @posts << post && answers.shift }
 end
+
+  LIMITED = Notify::Failure.new(429, 42_901, 'limit reached: too many requests')
+  BROKEN = Notify::Failure.new(503)
+  BAD_TOKEN = Notify::Failure.new(401, 40_101, 'unauthorized')
+
+  def why_not(**options)
+    said = []
+    delivered = Notify.push('x', env: ENV_ON, **options) { |failure| said << failure.to_s }
+    [delivered, said]
+  end
+
+  def test_a_push_that_fails_says_why_once
+    refusing(BAD_TOKEN)
+    assert_equal [false, ['HTTP 401, 40101: unauthorized']], why_not
+    refusing(LIMITED, LIMITED)
+    assert_equal [false, ['HTTP 429, 42901: limit reached: too many requests']], why_not
+  end
+
+  def test_a_push_that_gets_through_says_nothing
+    refusing(LIMITED, true)
+    assert_equal [true, []], why_not
+  end
+
+  def test_a_429_waits_for_the_limit_to_refill_and_anything_else_waits_5_seconds
+    { LIMITED => [30], BROKEN => [5], BAD_TOKEN => [] }.each do |failure, waits|
+      refusing(failure, true)
+      Notify.push('x', env: ENV_ON)
+      assert_equal waits, @waits, failure.to_s
+    end
+  end
+
+  def test_a_caller_with_its_own_retry_gets_a_429_back_at_once
+    refusing(LIMITED, true)
+    assert_equal [false, ['HTTP 429, 42901: limit reached: too many requests']], why_not(retry_limited: false)
+    assert_equal [1, []], [@posts.size, @waits]
+
+    refusing(BROKEN, true)
+    assert_equal [true, []], why_not(retry_limited: false)
+  end
+
+  def logged
+    Dir.mktmpdir do |home|
+      env = ENV_ON.merge('HOME' => home, 'AX_NTFY_TOKEN' => 'tk_hidden')
+      FileUtils.mkdir_p(File.dirname(Notify.log_path(env)))
+      yield env
+      File.exist?(Notify.log_path(env)) ? File.readlines(Notify.log_path(env), chomp: true) : []
+    end
+  end
+
+  def test_every_429_is_logged_with_its_time_even_when_the_retry_gets_through
+    lines = logged do |env|
+      refusing(LIMITED, true)
+      assert Notify.push('a secret title', click: 'https://github.com/x/y/pull/1', env: env)
+    end
+    assert_equal 1, lines.size, lines.inspect
+    assert_match(/\A\[\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\] ntfy: HTTP 429, 42901: limit reached: too many requests \(.+, pid #{Process.pid}\)\z/, lines.first)
+    ['ax-test', 'tk_hidden', 'github.com', 'secret title'].each { |kept_out| refute_includes lines.first, kept_out }
+  end
+
+  def test_only_a_429_is_logged
+    lines = logged do |env|
+      refusing(BROKEN, BAD_TOKEN, true)
+      Notify.push('x', env: env)
+      Notify.push('x', env: env)
+    end
+    assert_empty lines
+  end
+
+  def test_a_log_that_cannot_be_written_does_not_cost_the_push
+    refusing(LIMITED, true)
+    assert Notify.push('x', env: ENV_ON)
+  end
 
 def test_a_refused_push_goes_again_once
   refusing(false, true)
@@ -110,24 +184,46 @@ end
     assert sent.ascii_only? && sent.lines.one?, sent
   end
 
-  def ntfy_answering(*codes, **options)
+  def ntfy_answering(*replies, topic: 't', token: nil, **options, &why)
     Notify.poster = nil
-    Notify.wait = -> {}
+    Notify.wait = ->(_seconds) {}
     server = TCPServer.new('127.0.0.1', 0)
     heard = []
-    listener = Thread.new { codes.each { |code| answer(server.accept, code, heard) } }
-    [Notify.push('x', 'hi', **options, env: NO_PROFILE.merge('AX_NTFY_URL' => "http://127.0.0.1:#{server.addr[1]}/t")), heard]
+    listener = Thread.new { replies.each { |reply| answer(server.accept, heard, *reply) } }
+    env = NO_PROFILE.merge('AX_NTFY_URL' => "http://127.0.0.1:#{server.addr[1]}/#{topic}", 'AX_NTFY_TOKEN' => token)
+    [Notify.push('x', 'hi', **options, env: env, &why), heard]
   ensure
     listener&.kill
     server&.close
   end
 
-  def answer(client, code, heard)
+  def answer(client, heard, code, said = '')
     heard << client.gets("\r\n\r\n")
     client.read(heard.last[/^content-length: (\d+)/i, 1].to_i)
-    client.write("HTTP/1.1 #{code} x\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+    client.write("HTTP/1.1 #{code} x\r\nContent-Length: #{said.bytesize}\r\nConnection: close\r\n\r\n#{said}")
   ensure
     client.close
+  end
+
+  def reason_for(code, said, **options)
+    why = nil
+    ntfy_answering([code, said], [code, said], **options) { |failure| why = failure.to_s }
+    why
+  end
+
+  def test_the_reason_is_the_http_code_and_ntfys_own_words
+    said = JSON.generate(code: 42_901, http: 429, error: 'limit reached: too many requests', link: 'https://ntfy.sh/docs/publish/#limitations')
+    assert_equal 'HTTP 429, 42901: limit reached: too many requests', reason_for(429, said)
+  end
+
+  def test_an_answer_that_is_not_ntfys_gives_the_code_alone
+    ['<html>Bad gateway</html>', '"down"', ''].each { |said| assert_equal 'HTTP 502', reason_for(502, said), said }
+  end
+
+  def test_the_reason_never_carries_the_topic_the_token_or_a_link
+    said = JSON.generate(code: 40_018, error: "bad topic s3cret-topic for tk_hidden at https://mac.tail1.ts.net/now\nand ntfy://s3cret-topic")
+    reason = reason_for(400, said, topic: 's3cret-topic', token: 'tk_hidden')
+    assert_equal 'HTTP 400, 40018: bad topic [hidden] for [hidden] at [link] and [link]', reason
   end
 
   def test_only_a_2xx_is_delivered_and_only_a_429_or_5xx_is_tried_again
@@ -143,10 +239,11 @@ end
     port = server.addr[1]
     server.close
     waits = 0
+    why = nil
     Notify.poster = nil
-    Notify.wait = -> { waits += 1 }
-    assert_equal false, Notify.push('x', env: NO_PROFILE.merge('AX_NTFY_URL' => "http://127.0.0.1:#{port}/t"))
-    assert_equal 1, waits
+    Notify.wait = ->(_seconds) { waits += 1 }
+    assert_equal false, Notify.push('x', env: NO_PROFILE.merge('AX_NTFY_URL' => "http://127.0.0.1:#{port}/t")) { |failure| why = failure.to_s }
+    assert_equal [1, 'no answer (Errno::ECONNREFUSED)'], [waits, why]
   end
 
   def test_the_priority_and_actions_reach_ntfy
