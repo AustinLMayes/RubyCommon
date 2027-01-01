@@ -44,9 +44,9 @@ module HookIO
     exit ALLOW
   end
 
-  def self.ask!(guard, reason)
+  def self.ask!(guard, reason, input: nil)
     record('ask', guard, reason)
-    decide!('ask', guard, reason)
+    decide!('ask', guard, reason, input)
   end
 
   def self.block!(guard_or_message, message = nil)
@@ -139,11 +139,11 @@ module HookIO
   end
   private_class_method :seen_payload
 
-  def self.decide!(decision, guard, reason)
+  def self.decide!(decision, guard, reason, input = nil)
     puts JSON.generate(hookSpecificOutput: {
-                         hookEventName: 'PreToolUse', permissionDecision: decision,
-                         permissionDecisionReason: "#{guard}: #{reason}"
-                       })
+      hookEventName: 'PreToolUse', permissionDecision: decision,
+      permissionDecisionReason: "#{guard}: #{reason}", updatedInput: input
+    }.compact)
     exit ALLOW
   end
   private_class_method :decide!

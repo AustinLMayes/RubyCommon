@@ -181,6 +181,13 @@ class HookIOContractTest < Minitest::Test
     assert_equal 0, rc
     assert_equal 'ask', JSON.parse(out).dig('hookSpecificOutput', 'permissionDecision')
     assert_equal 'g: why', JSON.parse(out).dig('hookSpecificOutput', 'permissionDecisionReason')
+    refute_includes out, 'updatedInput'
+  end
+
+  def test_ask_can_change_the_input_it_asks_about
+    _, out, = hook('HookIO.ask!("g", "why", input: { "command" => "b" })')
+    assert_equal({ 'hookEventName' => 'PreToolUse', 'permissionDecision' => 'ask', 'permissionDecisionReason' => 'g: why',
+                   'updatedInput' => { 'command' => 'b' } }, JSON.parse(out)['hookSpecificOutput'])
   end
 
   def test_one_argument_block_prints_the_message_as_is
