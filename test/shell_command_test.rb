@@ -832,6 +832,12 @@ def test_git_invocation_hands_the_block_the_whole_segment_too
   assert_equal [[%w[fgutils prs:submit], ['FOO=a b', 'nice', '-n', '5', 'fgutils', 'prs:submit']]], seen
 end
 
+def test_git_invocation_hands_the_block_the_words_as_they_were_typed
+  seen = []
+  ShellCommand.new(%q(nice say '**a**' "$b" c\ d 2>&1; (bash -c "say 'x y'"; say "z"))).git_invocations(dir: Dir.home) { |_, _, _, typed| seen << typed }
+  assert_equal [['say', "'**a**'", '"$b"', 'c\ d', '2>&1'], ['say', "'x y'"], ['say', '"z"']], seen
+end
+
 def test_git_invocation_says_whether_a_shell_got_in_between
   with_repo do |dir|
     assert_equal [false, false], [invocations('git push', dir).first[:nested], invocations('git pu', dir).first[:nested]]

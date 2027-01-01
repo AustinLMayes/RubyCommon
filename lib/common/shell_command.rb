@@ -441,10 +441,10 @@ class ShellCommand
                  dir = nil if inner.moves?
                  found_inner
                elsif code
-                 other&.call(words.map { |t| unquote(t) }, here, toks.map { |t| unquote(t) }) if shell_at&.positive?
+                 other&.call(words.map { |t| unquote(t) }, here, toks.map { |t| unquote(t) }, words) if shell_at&.positive?
                  ShellCommand.new(unquote(code)).walk_git(here, hops: hops, walk: walk, depth: depth + 1, subs: subs, &other)
                else
-                 other&.call(words.map { |t| unquote(t) }, here, toks.map { |t| unquote(t) })
+                 other&.call(words.map { |t| unquote(t) }, here, toks.map { |t| unquote(t) }, words)
                  []
                end
       closes.times { dir = subshells.pop if subshells.any? }
