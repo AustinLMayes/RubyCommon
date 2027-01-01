@@ -99,6 +99,11 @@ end
       assert_equal want, GitHub.gh('pr', 'edit', '7', timeout: 60).out
       assert_equal want, capture_subprocess_io { GitHub.stream('run', 'cancel', '7') }.first
       refute ENV.key?('GITHUB_RB_PID')
+      reader, writer = IO.pipe
+      child = fork { writer.write(GitHub.gh('pr', 'edit', '7').out); exit!(0) }
+      Process.wait(child)
+      writer.close
+      assert_equal "#{child} #{child}\n", reader.read
     ensure
       ENV['PATH'] = path
     end
