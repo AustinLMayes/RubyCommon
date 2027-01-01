@@ -15,9 +15,9 @@ module GitHub
       @github_username ||= gh("api", "user", "--jq", ".login").out.strip
     end
 
-    def gh(*args, json: false, stderr: :inherit, fail_open: true, **opts)
+    def gh(*args, json: false, stderr: :inherit, fail_open: true, env: {}, **opts)
       result = begin
-        Command.run("gh", *args, stderr: stderr, **opts)
+        Command.run("gh", *args, stderr: stderr, env: env.merge(wrapper_pass), **opts)
       rescue Command::Unavailable => e
         raise unless fail_open
 
@@ -27,7 +27,7 @@ module GitHub
     end
 
     def stream(*args)
-      system("gh", *args)
+      system(wrapper_pass, "gh", *args)
     end
 
     def pr_base(repo = nil, env: true)
@@ -193,6 +193,8 @@ module GitHub
     end
 
     private
+
+    def wrapper_pass = { "GITHUB_RB_PID" => Process.pid.to_s }
 
     def pr_for(branch, repo)
       repo ||= Git.repo_name_with_org

@@ -80,6 +80,30 @@ def test_stream_runs_gh_on_the_terminal_and_returns_its_exit
   end
 end
 
+  def test_gh_tells_the_wrapper_which_process_called_it
+    answer('')
+    GitHub.gh('pr', 'edit', '7')
+    GitHub.gh('pr', 'edit', '7', env: { 'GH_HOST' => 'h' })
+    mark = { 'GITHUB_RB_PID' => Process.pid.to_s }
+    assert_equal [mark, mark.merge('GH_HOST' => 'h')], @calls.map { |_, opts| opts[:env] }
+  end
+
+  def test_every_way_to_run_gh_carries_the_callers_pid_and_leaves_ours_alone
+    Dir.mktmpdir do |dir|
+      File.write(File.join(dir, 'gh'), "#!/bin/sh\necho \"$GITHUB_RB_PID $PPID\"\n")
+      File.chmod(0o755, File.join(dir, 'gh'))
+      path = ENV['PATH']
+      ENV['PATH'] = "#{dir}:#{path}"
+      want = "#{Process.pid} #{Process.pid}\n"
+      assert_equal want, GitHub.gh('pr', 'edit', '7').out
+      assert_equal want, GitHub.gh('pr', 'edit', '7', timeout: 60).out
+      assert_equal want, capture_subprocess_io { GitHub.stream('run', 'cancel', '7') }.first
+      refute ENV.key?('GITHUB_RB_PID')
+    ensure
+      ENV['PATH'] = path
+    end
+  end
+
   def test_make_pr_passes_fields_as_argv_without_shell_quoting
     answer('{"number": 42}')
     num = quietly { GitHub.make_pr("it's done", body: 'a "b" $c', base: 'main', head: 'austin/x', draft: true, repo: 'o/r') }
