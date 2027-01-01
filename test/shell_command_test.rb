@@ -836,6 +836,10 @@ def test_git_invocation_hands_the_block_the_words_as_they_were_typed
   seen = []
   ShellCommand.new(%q(nice say '**a**' "$b" c\ d 2>&1; (bash -c "say 'x y'"; say "z"))).git_invocations(dir: Dir.home) { |_, _, _, typed| seen << typed }
   assert_equal [['say', "'**a**'", '"$b"', 'c\ d', '2>&1'], ['say', "'x y'"], ['say', '"z"']], seen
+
+  seen.clear
+  ShellCommand.new(%(find . -exec bash -c "say hi" +)).git_invocations(dir: Dir.home) { |_, _, _, typed| seen << typed }
+  assert_equal [['find', '.', '-exec', 'bash', '-c', '"say hi"', '+'], %w[say hi]], seen
 end
 
 def test_git_invocation_says_whether_a_shell_got_in_between
