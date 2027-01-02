@@ -482,7 +482,7 @@ class ShellCommand
       elsif arm
         size = pattern_size(toks, i)
         pattern = toks[i, size].join
-        starts = Tokenizer.new(pattern).first_close == pattern.length
+        starts = Tokenizer.new(pattern).pattern_close == pattern.length
         arm = false
       elsif SEPARATORS.include?(tok)
         arm = out.last == ';' && [';', '&', '|'].include?(tok)
@@ -502,11 +502,13 @@ class ShellCommand
     return 1 if toks[from].match?(/\Aesac[)}]*\z/)
 
     stop = (from...toks.length).find { |i| toks[i] != '|' && SEPARATORS.include?(toks[i]) } || toks.length
-    close = Tokenizer.new(toks[from...stop].join).first_close or return 1
-
-    read = 0
-    words = toks[from...stop].take_while { |t| (read += t.length) - t.length < close }
-    words.each_cons(2).all? { |a, b| [a, b].include?('|') || a == '(' || b.start_with?(')') } ? words.length : 1
+    text = toks[from...stop].join
+    [Tokenizer.new(text).pattern_close, Tokenizer.new(text).first_close].compact.uniq.each do |close|
+      read = 0
+      words = toks[from...stop].take_while { |t| (read += t.length) - t.length < close }
+      return words.length if words.each_cons(2).all? { |a, b| [a, b].include?('|') || a == '(' || b.start_with?(')') }
+    end
+    1
   end
 
   def moved_dir(target, dir, walk)
@@ -525,12 +527,12 @@ class ShellCommand
     name, second, third = rest
     if name == 'case' && third == 'in'
       arm = rest.drop(3)
-      arm = [] if arm.one? && Tokenizer.new(arm.first).first_close == arm.first.length
+      arm = [] if arm.one? && Tokenizer.new(arm.first).pattern_close == arm.first.length
       inner, cases, = without_header(arm)
       return [head + inner, 1 + cases, false]
     end
 
-    cut = Tokenizer.new(name).first_close
+    cut = Tokenizer.new(name).pattern_close
     body = if name == 'function' || second == '()' then rest.drop(2)
            elsif second == ')' && last_word(rest.drop(2)) then rest.drop(2)
            elsif second&.match?(/\A\)(?!\d+\z)[^)}]/) then [second.delete_prefix(')'), *rest.drop(2)]
@@ -915,15 +917,17 @@ class ShellCommand
       @closed ? @i - 1 : @s.length
     end
 
-    def trailing_closes
-      count = 0
+    def pieces
+      out = []
       buf = +''
       while @i < @s.length
-        buf << (piece = read_piece(buf))
-        count = piece == ')' ? count + 1 : 0
+        out << read_piece(buf)
+        buf << out.last
       end
-      count
+      out
     end
+
+    def trailing_closes = pieces.reverse.take_while { |piece| piece == ')' }.length
 
     def first_close
       opens = []
@@ -937,13 +941,29 @@ class ShellCommand
       nil
     end
 
+    def pattern_close
+      first = first_close
+      return first unless first && @s.start_with?('(')
+
+      depth = 0
+      buf = @s[0...@i]
+      while @i < @s.length && depth >= 0
+        buf << (piece = read_piece(buf))
+        depth += PARENS.fetch(piece, 0)
+      end
+      depth.negative? ? text(@s[0...@i]).length : first
+    end
+
     def tokens
       out = []
+      scope = Scope.new
       while @i < @s.length
         skip_blanks
         break if @i >= @s.length
 
+        out << "\n" if scope.over?(@s, @i)
         if (sep = read_separator)
+          scope.separator(sep)
           out << sep
           next
         end
@@ -951,21 +971,23 @@ class ShellCommand
           read_comment(out)
           next
         end
-        next if command_next?(out.last) && read_header(out)
+        next if scope.starts && read_header(out, scope)
 
         tok = read_token
-        out << tok unless tok.empty?
+        next if tok.empty?
+
+        while (rest = scope.read(tok))
+          out << tok.delete_suffix(rest) << "\n"
+          tok = rest
+        end
+        out << tok
       end
       out.map { |tok| text(tok.dup) }
     end
 
     private
 
-    def command_next?(before)
-      before.nil? || SEPARATORS.include?(before) || KEYWORDS.include?(before) || before.match?(/[(){}\]]\z/)
-    end
-
-    def read_header(out)
+    def read_header(out, scope)
       head = @s.match(MATH_HEADER, @i) or return
       start = @i
       @i = head.end(0)
@@ -973,10 +995,8 @@ class ShellCommand
         @i = start
         return
       end
+      scope.read_math(head[:word])
       out << head[:word] << math
-      skip_blanks
-      out << "\n" unless @i >= @s.length || [';', '|', '&', "\n"].include?(@s[@i])
-      true
     end
 
     def read_math
@@ -1126,5 +1146,126 @@ class ShellCommand
     end
 
     def in_case?(text) = text.scan(CASE_OPEN).length > text.scan(CASE_CLOSE).length
+  end
+
+  class Scope
+    CONDITIONS = %w[if elif while until].freeze
+    AFTER_CLOSE = /\G(?:then|do|else|elif)(?![^\s;&|()<>])/.freeze
+    ENDED = /\G[;|&\n)}#]/.freeze
+    REDIRECTED = /\G(?:&>|\d*[<>](?!\())/.freeze
+
+    attr_reader :starts
+
+    def initialize
+      @open = []
+      @starts = true
+      @closed = @testing = @target = false
+    end
+
+    def separator(sep)
+      @starts = true
+      @closed = @target = false
+      @testing = false if [';', '&'].include?(sep)
+    end
+
+    def over?(text, at)
+      return false if !@closed || @target || text.match?(REDIRECTED, at) || text.match?(ENDED, at)
+
+      word = text.match?(AFTER_CLOSE, at)
+      return false unless word || @open.last == :condition
+
+      @open.pop unless word
+      @closed = false
+      @starts = true
+    end
+
+    def read(tok)
+      if @closed && (@target || redirect?(tok))
+        @target = tok[REDIRECT_OP] == tok
+        return
+      end
+      return read_part(tok) unless tok.include?(')')
+
+      parts = Tokenizer.new(tok).pieces.slice_after(')').map(&:join)
+      parts.each_with_index do |part, i|
+        return parts.drop(i).join if i.positive? && over?(part, 0)
+
+        read_part(part)
+      end
+      nil
+    end
+
+    def read_math(word)
+      read(word)
+      @open << :condition if word.end_with?('for')
+      @starts = @closed = true
+    end
+
+    private
+
+    def redirect?(tok) = tok.match?(REDIRECT_OP) && !tok.match?(PROCESS_SUB)
+
+    def read_part(part)
+      @closed = false
+      if @testing
+        return unless part.match?(/\A\]\]\)?\z/)
+
+        @testing = false
+        @closed = true
+        return read_brackets(part.delete_prefix(']]'), false)
+      end
+      began = @starts
+      if began
+        opens = part[GROUP_OPEN].to_s
+        @open.concat(opens.chars)
+        part = part.delete_prefix(opens)
+        word = part.sub(/[)}]+\z/, '')
+        part = part.delete_prefix(word) if read_word(word)
+      end
+      @starts &&= part.match?(/\A[)}]*\z/)
+      read_brackets(part, began)
+      nil
+    end
+
+    def read_word(word)
+      case word
+      when '[[' then @testing = true
+      when 'case' then @open << :case
+      when 'esac' then @closed = close(:case)
+      when 'fi', 'done' then @closed = true
+      when 'then', 'do' then @open.pop if @open.last == :condition
+      when *CONDITIONS then @open << :condition
+      end
+      @starts = !@testing && word != 'case'
+      @closed || @testing || word == 'case' || word == 'time' || KEYWORDS.include?(word)
+    end
+
+    def read_brackets(tok, began)
+      return unless tok.match?(/[(){}]/)
+
+      braces = 0
+      Tokenizer.new(tok).pieces.each do |piece|
+        @closed = false unless [')', '}'].include?(piece)
+        case piece
+        when '(' then @open << (began ? '(' : :word)
+        when ')'
+          @closed = close('(', :word) == '('
+          @starts = true
+        when '{' then braces += 1
+        when '}'
+          next braces -= 1 if braces.positive?
+
+          @closed = !close('{').nil?
+          @starts ||= @closed
+        end
+      end
+    end
+
+    def close(*kinds)
+      at = @open.rindex { |o| kinds.include?(o) || o == :case }
+      return unless at && kinds.include?(@open[at])
+
+      @open.slice!(at..).first
+    end
   end
 end

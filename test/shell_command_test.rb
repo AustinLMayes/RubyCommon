@@ -1084,6 +1084,46 @@ def test_what_is_attached_to_the_close_of_a_grouped_pattern_is_still_seen
   assert_match(/\Areboot/, every_call('(x=1; reboot )2>/dev/null').last)
 end
 
+def test_what_follows_a_condition_with_no_semicolon_is_still_seen
+  ['if [[ -n a ]] then git push; fi', 'while [[ -n a ]] do git push; done', 'until [[ -z a ]] do git push; done', 'if { true } then git push; fi',
+   'if { true; } then git push; fi', 'if {ls -d /} then git push; fi', 'if { { true } } then git push; fi', 'if [[ -n a ]] git push',
+   'if [[ -n a ]] { git push }; ls', 'if [[ -n a && -n b ]] then git push; fi', "if [[ -n\na ]] then git push; fi",
+   'if ! [[ -n a ]] then ls; elif [[ -n a ]] then git push; fi', 'if [[ -n a ]] 2>/dev/null then git push; fi',
+   'if [[ -n a ]] > /dev/null then git push; fi', 'if [[ -z a ]] { ls } else { git push }', 'if [[ -n a ]] if ((1)) git push',
+   'if ((1)) && [[ -n a ]] then git push; fi', 'if ((1)) 2>/dev/null then git push; fi', 'if time [[ -n a ]] then git push; fi',
+   'if (ls -d /) then git push; fi', 'if (git push) then ls; fi', 'if (ls -d /) git push', 'if ([[ -n a ]]) then git push; fi',
+   'if ( [[ -n a ]] ) then git push; fi', 'if false; then (ls -d /) else git push; fi', 'if x=(a b) then git push; fi',
+   'if for x in a; do ls; done then git push; fi', 'if if true; then ls; fi then git push; fi', 'if case $v in (a) ls;; esac then git push; fi',
+   'for x (a b) if [[ -n a ]] then git push; fi', '(if [[ -n a ]] then git push; fi)', 'f() { if [[ -n a ]] then git push; fi }; f',
+   'case $v in a) if [[ -n a ]] then git push; fi;; esac', 'case $v in a)if [[ -n a ]] then git push; fi;; esac',
+   'if ([[ -n a ]])then git push; fi', 'if (ls -d /)then git push; fi', 'if false; then (ls -d /)else git push; fi'].each do |cmd|
+    assert_includes every_call(cmd), 'git push', cmd
+  end
+  assert_equal ['if', '[[', '-n', 'a', ']]', "\n", 'then', 'ls', ';', 'fi'], ShellCommand.new('if [[ -n a ]] then ls; fi').tokens
+end
+
+def test_a_bracket_that_closes_no_condition_ends_nothing
+  ['echo ]] then git push', 'echo [[ a ]] then git push', 'echo if [[ a ]] then git push', 'echo } then git push', 'echo $(ls) then git push',
+   '{ echo {} then git push; }'].each do |cmd|
+    assert_empty ShellCommand.new(cmd).git_invocations(dir: '/tmp'), cmd
+  end
+  [']]', '}', ')'].each { |close| refute_includes ShellCommand.new("echo #{close} then x").tokens, "\n" }
+  refute_includes ShellCommand.new('if [[ -n a ]] >/dev/null; then ls; fi').tokens, "\n"
+end
+
+def test_what_follows_a_bare_zsh_group_pattern_is_still_seen
+  ['case $v in (a|b))git push;; esac', 'case $v in (a|b)) git push;; esac', 'case $v in (a|b)) x=1 git push;; esac', 'case $v in (a))git push;; esac',
+   'case $v in ((a|b))) git push;; esac', 'case $v in (a|b))(git push);; esac', 'case $v in (a|b)) { git push; };; esac',
+   'case $v in (a|b)(|c)) git push;; esac', 'case $v in (a|b)(|c))git push;; esac', 'case $v in x) ls;; (a|c)) git push;; esac',
+   'case $v in (a|b)) case $v in (a|b)) git push;; esac;; esac', "case $v in\n(a|b)) git push;;\nesac",
+   'case $v in (a) case $v in a) git push;; esac;; esac', 'case $v in (a)(git push);; esac'].each do |cmd|
+    assert_includes every_call(cmd), 'git push', cmd
+  end
+  ['(cd /usr; (ls)); git push', '((cd /usr; ls)); git push', '(cd /usr; (ls)) 2>/dev/null; git push'].each do |cmd|
+    assert_equal ['/tmp'], ShellCommand.new(cmd).git_invocations(dir: '/tmp').map(&:dir), cmd
+  end
+end
+
 def test_a_function_called_twice_is_seen_twice
   assert_equal [%w[gh pr close 5], %w[gh pr close 5]], typed_calls('f() { gh pr close 5; }; f; f', 'gh')
 end
