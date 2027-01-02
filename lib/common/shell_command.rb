@@ -910,7 +910,7 @@ class ShellCommand
     CASE_OPEN = /(?<![\w$-])case\s[^;\n]*?\sin\s/.freeze
     CASE_CLOSE = /(?<![\w-])esac(?!\w)/.freeze
     BLANK = /(?:[ \t]|\\\n)/.freeze
-    UNQUOTED_RUN = /\G(?:[^\\'"`$#\n]|\\\n)*(?:\$(?:\\\n)+)?/n.freeze
+    UNQUOTED_RUN = /\G(?:[^\\'"`$#\n]|\\\n)*(?:(?<!\$)\$(?:\\\n)+)?/n.freeze
     # zsh doesn't join an operator split over two lines, so `(\` then `(` is two subshells and not arithmetic.
     SPLIT_LINE = /(?<split>(?<=[;&|<>()])(?:\\\n)+(?=[;&|<>()]))|\\\n/n.freeze
     MATH_HEADER = /\G(?<word>for|while|until|if|elif)#{BLANK}*(?=\(\()/.freeze
