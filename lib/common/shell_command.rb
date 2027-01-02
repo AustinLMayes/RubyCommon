@@ -178,6 +178,11 @@ class ShellCommand
 
   def self.trailing_closes(tok) = tok.end_with?(')') ? Tokenizer.new(tok).trailing_closes : 0
 
+  def self.leading_opens(tok)
+    opens = tok[/\A[({]*/].count('(')
+    opens.positive? && tok.include?(')') ? opens - Tokenizer.new(tok).closed_inside : opens
+  end
+
   def self.open_array?(tok) = tok.match?(ARRAY_OPEN) && Tokenizer.new(tok).array_close.nil?
 
   def self.heredoc_scan_text(line)
@@ -400,7 +405,7 @@ class ShellCommand
       next nested if raw_tokens.empty?
 
       lead = first_word(raw_tokens) || (raw_tokens.length - 1)
-      raw_tokens.take(lead + 1).sum { |t| t[/\A[({]*/].count('(') }.times { subshells << dir }
+      raw_tokens.take(lead + 1).sum { |t| ShellCommand.leading_opens(t) }.times { subshells << dir }
       opened = raw_tokens.first[GROUP_OPEN] || raw_tokens != typed_tokens
       closers = closers_in(raw_tokens)
       closes = closers.values.sum
@@ -974,6 +979,17 @@ class ShellCommand
       all.drop(own ? own + 1 : 0).reverse.take_while { |piece| piece == ')' }.length
     end
 
+    def closed_inside
+      all = pieces
+      lead = all.take_while { |piece| ['(', '{'].include?(piece) }.length
+      inside = all.reverse.drop_while { |piece| piece == ')' }.reverse
+      opens = []
+      inside.each_with_index.count do |piece, i|
+        opens << i if piece == '('
+        piece == ')' && opens.any? && opens.pop < lead
+      end
+    end
+
     def array_close(all = pieces)
       open = all.each_cons(2).find_index { |pair| pair == ['=', '('] } or return
       depth = 0
@@ -1194,7 +1210,7 @@ class ShellCommand
     end
 
     def comment_after?(shape, scope)
-      return false unless @s[@i] == '#' && shape.end_with?('(', ')') && !shape.end_with?('((')
+      return false unless @s[@i] == '#' && shape.end_with?('(', ')')
 
       paren = scope.after(shape).paren
       paren == :pattern ? !@s.match?(REPEATED_PATTERN, @i) : paren
@@ -1227,8 +1243,10 @@ class ShellCommand
         break if c == ')' && @frame && ends_frame?(shape, scope)
 
         array = read_array if c == '(' && array_name?(buf, arrays: scope.assigning?, arms: arms)
-        buf << (piece = array || read_piece(buf))
-        shape << (array ? mask(piece, 1) : mask(piece))
+        math = math_start if math_ahead?(shape, scope)
+        opens = array ? 1 : 2
+        buf << (piece = array || (read_math if @i == math) || read_piece(buf))
+        shape << (array || math == @i - piece.length ? mask(piece, opens) : mask(piece))
         break if array
 
         @frame.depth += 1 if @frame && piece == '('
@@ -1243,6 +1261,27 @@ class ShellCommand
       return piece if piece.length < 2
 
       "#{'(' * opens}#{'x' * (piece.length - (2 * opens))}#{')' * opens}"
+    end
+
+    def math_ahead?(shape, scope)
+      (shape.empty? || shape.end_with?(')')) && @s.match?(/\G[({]*\(\(/, @i) && scope.after(shape).commands?
+    end
+
+    def math_start
+      start = @i
+      lead = @s.match(/\G[({]+/, @i).end(0)
+      opens = []
+      closes = {}
+      while @i < @s.length && (@i < lead || opens.any?)
+        at = @i
+        piece = read_piece('x')
+        opens << at if piece == '('
+        closes[opens.pop] = at if piece == ')'
+      end
+      found = (start...lead).find { |at| closes.key?(at + 1) && closes[at] == closes[at + 1] + 1 }
+      found if found && @s[found..closes[found]].include?('#')
+    ensure
+      @i = start
     end
 
     def read_piece(before)
@@ -1379,6 +1418,8 @@ class ShellCommand
     def after(shape)
       dup.tap { |scope| shape = scope.read(shape) until shape.to_s.empty? }
     end
+
+    def commands? = @starts && !@testing && @arm != :pattern && !in_glob?
 
     def in_arm? = @open.reverse_each.find { |o| ['(', :word, :array, :case].include?(o) } == :case
 

@@ -1254,7 +1254,7 @@ def test_a_hash_that_starts_no_comment_is_left_alone
     assert_equal ['push'], pushes("echo $(echo #{word}; git push)"), word
     assert_empty ShellCommand.new("echo #{word}").comments, word
   end
-  ['((#a))', '[[ a == (#i)A ]]', '[[ a == (a|b)# ]]', '[[ a == b || a == (a|(b)#) ]]', 'a=(x (#i)y*)', "a=(x\n(#i)y*\n(a|b)#\n)", 'a=(1)#b'].each do |word|
+  ['(( #a ))', '((#a))', '[[ a == (#i)A ]]', '[[ a == (a|b)# ]]', '[[ a == b || a == (a|(b)#) ]]', 'a=(x (#i)y*)', "a=(x\n(#i)y*\n(a|b)#\n)", 'a=(1)#b'].each do |word|
     assert_equal ['push'], pushes("#{word}; git push"), word
     assert_equal ['push'], pushes("echo $(#{word}; git push)"), word
   end
@@ -1269,6 +1269,23 @@ def test_a_token_holds_no_comment_to_hide_a_substitution
   assert_equal ['git push'], ShellCommand.substitutions("(ls)# it's\n$(git push)")
   assert_empty ShellCommand.substitutions('(ls)# $(git push)')
   assert_equal ['(2 # $(git push))', 'git push'], ShellCommand.substitutions('$((2 # $(git push)))')
+end
+
+def test_a_hash_in_arithmetic_starts_no_comment
+  ['(( 2 # 1 ))', '((2#1))', '(( #a ))', '((#a))', '(( ##a ))', '(( (1+2) # 2 ))', '(((1+2) # 2))', '(( 1 || 0 ))', '(( a = 1, 2 ))', "(( 1\n+ 2 # 1 ))", '(( $(echo ")") 2 # 1 ))'].each do |math|
+    assert_equal [math, ';', 'git', 'push'], ShellCommand.new("#{math}; git push").tokens if math.include?('#')
+    ["#{math} && git push", "if #{math}; then git push; fi", "if true; then #{math}; git push; fi", "! #{math}; git push", "!#{math}; git push", "time #{math}; git push",
+     "case a in a) #{math}; git push;; esac", "case a in a)#{math}; git push;; esac", "f() #{math}; git push", "(#{math}; git push)", "{ #{math}; git push; }", "#{math}# it's\ngit push",
+     "while #{math}; do git push; done", "echo $( #{math}; git push)", "echo $(#{math}; git push)", "echo \"$( #{math}; git push)\""].each { |cmd| assert_equal ['push'], pushes(cmd), cmd }
+    assert_equal %w[/usr /tmp], ShellCommand.new("(cd /usr; #{math}; git push); git push").git_invocations(dir: '/tmp').map(&:dir), math
+  end
+  ['(( 2 # $(git push) ))', '(( 2 # `git push` ))', 'for (( ; 2 # $(git push) ; )) do ls; done', 'echo $(( 2 # $(git push) ))'].each { |cmd| assert_includes pushes(cmd), 'push', cmd }
+end
+
+def test_two_subshells_that_open_together_are_not_arithmetic
+  ['((git push) )', '((git push); ls)', '((ls) && (git push))', "((# it's\nls) ;ls); git push", '(((1 # 2)); git push)', "((\"\nls\" ) ;git push)"].each do |cmd|
+    assert_equal ['push'], pushes(cmd), cmd
+  end
 end
 
 def test_deep_nesting_stays_quick
