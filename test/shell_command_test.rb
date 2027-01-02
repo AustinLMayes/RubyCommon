@@ -1241,7 +1241,8 @@ def test_a_substitution_starts_a_comment_where_a_command_does
   ["# it's\ngit push", "(ls)# it's\ngit push", "(# it's\ngit push)", "case a in a)# it's\ngit push;; esac", "echo a\\\\ # it's\ngit push", "if (ls)# it's\nthen git push; fi",
    "for x (# it's\na) git push", "a=(# it's\n1); git push", "[[ a == (b|a) ]] && git push", "(case a in a) ls;; esac); git push", "case a in case) ls;; a) git push;; esac",
    "case a in (a|b) git push;; esac", "ls # a)\ngit push", 'case a in a) git push;; b) [[ a == (a|b) ]];; esac', 'case a in a) git push;; b) a=(1 (2));; esac'].each do |code|
-    ["echo $(#{code})", "echo \"$(#{code})\"", "cat <(#{code})", "echo ${x:-$(#{code})}"].each { |cmd| assert_equal ['push'], pushes(cmd), cmd }
+    gap = ' ' if code.start_with?('(')
+    ["echo $(#{gap}#{code})", "echo \"$(#{gap}#{code})\"", "cat <(#{code})", "echo ${x:-$(#{gap}#{code})}"].each { |cmd| assert_equal ['push'], pushes(cmd), cmd }
     assert_equal %w[push status], pushes("echo $(#{code}\n); git status"), code
   end
   assert_equal ['push'], pushes("echo `(ls)# it's\ngit push`")
@@ -1280,7 +1281,17 @@ def test_a_token_holds_no_comment_to_hide_a_substitution
   assert_empty ShellCommand.substitutions('(ls)# $(git push)', code: true)
   assert_equal ['git push'], ShellCommand.substitutions("a\\\nb # it's\necho \"$(git push)\"", code: true)
   assert_equal ["a\\\nb\\\nc d\\\ne"], ShellCommand.substitutions("echo $(a\\\nb\\\nc d\\\ne); git push")
-  assert_equal ['(2 # $(git push))', 'git push'], ShellCommand.substitutions('$((2 # $(git push)))')
+  assert_equal ['git push'], ShellCommand.substitutions('$((2 # $(git push)))')
+  assert_equal ['(16#1 + $(git push))'], ShellCommand.substitutions('$((16#1 + $(git push)))')
+  assert_equal ['git push'], ShellCommand.substitutions("# it's\necho $(git push)")
+end
+
+def test_a_heredoc_named_in_a_comment_is_not_one
+  ["x=$(echo hi # <<EOF\n)\ngit push\nEOF", "x=`echo hi # <<EOF`\ngit push\nEOF", "cat <(echo hi # <<EOF\n)\ngit push\nEOF", "x=$(echo hi;# <<EOF\n)\ngit push\nEOF",
+   "x=\"$(echo hi # <<EOF\n)\"\ngit push\nEOF", "(ls)# <<EOF\ngit push\nEOF", "(# <<EOF\ngit push)\nEOF", "(#i) <<EOF\ngit push)\nEOF", "$(# <<EOF\ngit push)\nEOF",
+   "echo é # <<EOF\ngit push\nEOF", "echo ${x:-$(ls # <<E\n)}\ngit push\nE", "if true; then x=$(ls # <<E\n); fi\ngit push\nE"].each do |cmd|
+    assert_includes pushes(cmd), 'push', cmd
+  end
 end
 
 def test_a_hash_in_arithmetic_starts_no_comment
@@ -1310,18 +1321,29 @@ def test_deep_nesting_stays_quick
   ["git push; #{'x)((1))' * 2000}", "#{'$(a=("' * 100}x#{'))"' * 100}; git push", "git push; #{'"$(a=(' * 300}"].each { |cmd| Timeout.timeout(30) { assert_includes pushes(cmd), 'push' } }
 end
 
-def test_nesting_past_the_limit_is_an_error_a_guard_rescues
-  ['$(', '"$(', '$((', '<('].each do |open|
-    assert_raises(ShellCommand::TooDeep, open) { pushes("git push\necho #{open * 5000}") }
+def test_nesting_past_any_limit_hides_nothing_around_it
+  ["#{'$(' * 5000}#{')' * 5000}", "#{'$(echo ' * 600}#{')' * 600}", "#{'"$(' * 600}#{')"' * 600}", "#{'${a:-' * 2000}#{'}' * 2000}"].each do |deep|
+    Timeout.timeout(60) { assert_equal %w[push push], pushes("git push; echo #{deep}; git push").compact, deep[0, 20] }
   end
-  assert_operator ShellCommand::TooDeep, :<, StandardError
+  ['$(', '"$(', '$((', '<(', '"$(echo ${a:-', ')(('].each do |open|
+    Timeout.timeout(60) { assert_includes pushes("git push\necho a#{open * 600}"), 'push', open }
+  end
+end
+
+def test_nested_arithmetic_with_a_hash_is_walked_once
+  ['16#1', '2 # 1'].each do |math|
+    Timeout.timeout(30) { assert_equal ['push'], pushes("echo #{'$((1+' * 24}#{math}#{'))' * 24}; git push") - [nil] }
+  end
 end
 
 def test_what_is_glued_to_an_array_hides_nothing
   ['a=(1)$x git push', 'a=(1)${x} git push', 'x=1 a=(1)`true` git push', 'a=(1)x git push', 'a=(1)"" git push', 'a=(1)>(cat) git push', '(a=(1 2)git push)', 'a[1 + 1]=3 git push'].each do |cmd|
     assert_includes pushes(cmd), 'push', cmd
   end
-  assert_equal %w[/usr /tmp], ShellCommand.new('(cd /usr; (a=(1 2)git push)); git push').git_invocations(dir: '/tmp').map(&:dir)
+  { '(cd /usr; (a=(1 2)git push)); git push' => %w[/tmp /usr], '(cd /usr; (a=(1 2)git status); git push); git push' => %w[/tmp /usr /usr] }.each do |cmd, dirs|
+    assert_equal dirs, ShellCommand.new(cmd).git_invocations(dir: '/tmp').map(&:dir).sort, cmd
+  end
+  assert_includes ShellCommand.new("(cd /usr; a=(1)# x (\n); git push").git_invocations(dir: '/tmp').map(&:dir), '/tmp'
 end
 
 def test_a_hash_in_a_glob_starts_no_comment_wherever_the_glob_is
@@ -1345,13 +1367,50 @@ def test_a_split_array_in_a_case_arm_hides_no_later_arm
   end
 end
 
-def test_a_comment_after_an_array_is_one_only_where_bash_has_nothing_to_run
-  ["a=(1 2)# it's\ngit push", "a=(1)# x \"y\" it's\ngit push", "a=(1 2)# (\ngit push", "typeset a=(1)# it's\ngit push", "(a=(1 2)# it's\ngit push)",
-   "a=(1)# '\n'; git push", 'a=(1)#b; git push', 'a=(1)# git push'].each { |cmd| assert_equal ['push'], pushes(cmd), cmd }
+def test_what_follows_an_array_is_read_as_zsh_and_as_bash
+  ["a=(1 2)# it's\ngit push", "a=(1)# x \"y\" it's\ngit push", "a=(1 2)# (\ngit push", "typeset a=(1)# it's\ngit push", "(a=(1 2)# it's\ngit push)", "echo $(a=(1)# it's\ngit push)",
+   "a=(1)# '\n'; git push", 'a=(1)#b; git push', 'a=(1)# git push', "a=(1)#x; git push # it's", 'a=(1)#x && git push -m "don\'t"', "typeset a=(1)#x; git push # it's",
+   'a=(1)#x git push # (b', 'a=(1)#x git push " (a"', "a=(1)#'a (b' git push", "a=(1)#\\'; git push", 'a=(1)#x "$( (ls) )"; git push', 'a=()#x git push', "a=(1)# x \\\ngit push",
+   "a=(1)#\\\ngit push", "echo ok; a=(1)# 'x\ngit push\necho 'y'", "a=(1)# <<E\ngit push\nE", "a=(\n1\n)git push", "a=(1\n2)git push", "a=(1 # x\n)git push", "(a=(\n1\n)git push)",
+   "a=(# ) it's\n1) git push"].each do |cmd|
+    assert_includes pushes(cmd), 'push', cmd
+  end
+  assert_equal ['push'], pushes('a=(1 2); git push "$(ls)"')
+end
+
+def test_a_second_reading_drops_no_repeat
+  assert_equal %w[status push status], pushes("git status; git push; git status; a=(1)#b")
+end
+
+def test_a_coproc_opens_a_subshell
+  ['coproc (a=(1) git push)', 'coproc (ls; case a in a)git push;; esac)', '(cd /usr; coproc (ls)); git push', 'coproc ({ case a in a|b)git push;; esac; })', 'coproc (if (ls; case a in b|(#i)a)git push;; esac); then ls; fi)'].each do |cmd|
+    assert_equal [['push', '/tmp']], ShellCommand.new(cmd).git_invocations(dir: '/tmp').map { |g| [g.sub, g.dir] }, cmd
+  end
+end
+
+def test_a_comment_after_a_brace_is_read_as_zsh_and_as_bash
+  ["{# it's\ngit push\n}", "f() {# don't\n  git push\n}\nf", "echo $({# it's\ngit push\n})", "({# it's\ngit push; })", '{#x; git push; }', 'echo {#x; git push'].each do |cmd|
+    assert_includes pushes(cmd), 'push', cmd
+  end
+end
+
+def test_a_glob_closes_no_subshell
+  { '(cd /usr; ls *(N); git push)' => '/usr', '(cd /usr; ls *(N)); git push' => '/tmp', "(cd /usr; (ls *(N))# x\ngit push)" => '/usr', "((ls *(N))# x\ncd /usr); git push" => '/tmp',
+    '(cd /usr; ls x(a|b); git push)' => '/usr', '(cd /usr; ls x(a|b)); git push' => '/tmp', '(cd /usr; ls (a|b)*(N); git push)' => '/usr',
+    '(cd /usr; [[ a == (a|b) ]]; git push)' => '/usr', '(cd /usr; [[ a == (a|b) ]]); git push' => '/tmp', '(cd /usr; ls a(b|(c|d))); git push' => '/tmp',
+    '(cd /usr; ((1+(2)))); git push' => '/tmp', '(cd /usr; f() (ls); git push)' => '/usr' }.each do |cmd, dir|
+    assert_equal [dir], ShellCommand.new(cmd).git_invocations(dir: '/tmp').map(&:dir), cmd
+  end
+end
+
+def test_a_comment_after_a_group_in_a_test_hides_nothing
+  ["[[ (a == a)# it's\n ]]; git push", "[[ a == a || (# it's\na == b) ]]; git push", "[[ ! (a == b)# it's\n ]] && git push", '[[ a == (a|b)#(c|d) ]] || git push'].each do |cmd|
+    assert_equal ['push'], pushes(cmd), cmd
+  end
 end
 
 def test_a_quote_or_a_failed_arithmetic_hides_nothing
-  ["(( a = ##' )) && git push", "(( a = ##\" )) && git push", "echo $(( ##' )); git push", '$((#)*);git push', "echo $(for (\\\n(i=0;i<1;i++)) do git push; done)"].each do |cmd|
+  ["(( a = ##' )) && git push", "(( a = ##\" )) && git push", "echo $(( ##' )); git push", '$((#)*);git push', "((echo '#))'; git push) )", 'echo $((echo "#))"; git push) )', "echo $(for (\\\n(i=0;i<1;i++)) do git push; done)"].each do |cmd|
     assert_equal ['push'], pushes(cmd), cmd
   end
 end
