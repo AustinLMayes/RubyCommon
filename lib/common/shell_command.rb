@@ -971,6 +971,7 @@ class ShellCommand
     end
 
     def tokens
+      join_lines if @s.include?("\\\n")
       out = []
       scope = Scope.new
       while @i < @s.length
@@ -1006,6 +1007,20 @@ class ShellCommand
     end
 
     private
+
+    def join_lines
+      joined = ''.b
+      escaped = false
+      while @i < @s.length
+        comment = @s[@i] == '#' && !escaped && (joined.empty? || " \t\n;&|".include?(joined[-1]))
+        piece = comment ? take((@s.index("\n", @i) || @s.length) - @i) : read_piece(joined)
+        escaped = piece.start_with?('\\') unless piece.empty?
+        joined << piece
+      end
+      @s = joined
+      @i = 0
+      @unclosed = []
+    end
 
     def read_header(out, scope)
       start = @i

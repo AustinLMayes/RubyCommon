@@ -1148,6 +1148,24 @@ def test_the_zsh_always_repeat_and_list_forms_are_seen
   end
 end
 
+def test_a_keyword_beside_or_across_a_joined_line_is_still_seen
+  ["{ ls } always\\\n { git push; }", "{ ls } al\\\nways { git push; }", "{ ls } \\\nalways \\\n{ git push; }", "{ ls; } always\\\n {\\\n git push; }",
+   "if [[ -n '' ]] { ls } else\\\n { git push; }", "if [[ -n '' ]] { ls } els\\\ne { git push; }", "if [[ -n a ]] then\\\n git push; fi",
+   "if [[ -n a ]] th\\\nen git push; fi", "for x (a) d\\\no git push; done", "rep\\\neat 1 git push", "fo\\\nr x (a b) git push", "ti\\\nme ( git push )",
+   "{ ls } al\\\n\\\nways { git push; }", "ls # a \\\n{ ls } al\\\nways { git push; }", "ls # it's\n{ ls } al\\\nways { git push; }",
+   "echo 'a\\\n' \\# {; { ls } al\\\nways { git push; }"].each do |cmd|
+    assert_includes every_call(cmd), 'git push', cmd
+  end
+end
+
+def test_a_line_is_joined_only_where_the_shell_joins_it
+  { "echo 'a\\\nb'" => ['echo', "'a\\\nb'"], "echo a\\\nb" => %w[echo ab], "echo a\\\\\nb" => ['echo', 'a\\\\', "\n", 'b'],
+    "echo \"a\\\nb\"" => ['echo', '"ab"'], "echo é\\\nü" => %w[echo éü], "ls # a\\\ngit push" => ['ls', '#', "a\\", "\n", 'git', 'push'],
+    "echo a\\\n#b" => %w[echo a#b], "echo ${#x}\\\n b" => ['echo', '${#x}', 'b'] }.each do |cmd, tokens|
+    assert_equal tokens, ShellCommand.new(cmd).tokens, cmd
+  end
+end
+
 def test_a_zsh_form_named_in_an_argument_stays_one_command
   ['echo repeat 1 git push', 'echo always { git push }', 'echo for x (a b) git push', 'echo time { git push }', 'echo if(git push)'].each do |cmd|
     assert_empty ShellCommand.new(cmd).git_invocations(dir: '/tmp'), cmd
