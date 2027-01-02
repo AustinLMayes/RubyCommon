@@ -1056,6 +1056,34 @@ def test_what_runs_around_a_case_pattern_is_still_seen
   end
 end
 
+def test_what_follows_an_arithmetic_header_is_still_seen
+  ['for ((;;)) do git push; done', 'for ((;;))do git push; done', 'for ((;;)); do git push; done', "for (( ; ; ))\ndo git push; done",
+   'for ((i=0;;i++)) { git push; }', 'for ((;;)){ git push; }', 'for ((;;)) git push', 'for((;;)) do git push; done',
+   'for ((;;)) { case $v in a) git push;; esac }', 'for ((i=(1+2);i<(3);i++)) do git push; done', 'for ((;a&&b|c;)) do git push; done',
+   "for ((i=0;i<3\n;i++)) do git push; done", 'for ((i=$(git push);;)) do ls; done', 'f() { for ((;;)) do git push; done; }; f',
+   'if true; then for ((;;)) do git push; done; fi', 'case $v in a) for ((;;)) do git push; done;; esac', 'for ((;;)) for ((;;)) git push',
+   'while ((a && b)) do git push; done', 'until ((a|b)) do git push; done', 'if ((a || b)) then git push; fi',
+   'if ((git push) && (ls)) then ls; fi', 'for ((;;) git push'].each do |cmd|
+    assert_includes every_call(cmd), 'git push', cmd
+  end
+  assert_equal ['for ((;;))', 'ls', 'done'], every_call('for ((;;)) do ls; done')
+  assert_equal %w[for ((;;)) ; do ls ; done], ShellCommand.new('for ((;;)); do ls; done').tokens
+end
+
+def test_an_arithmetic_header_closes_no_subshell
+  ['(cd /usr; for ((;;)); do git push; done)', '(cd /usr; for ((;;)) do git push; done)', '(cd /usr; for ((;;)) git push)'].each do |cmd|
+    assert_equal ['/usr'], ShellCommand.new(cmd).git_invocations(dir: '/tmp').map(&:dir), cmd
+  end
+end
+
+def test_what_is_attached_to_the_close_of_a_grouped_pattern_is_still_seen
+  ['case $v in (a|b)c )x=1 git push;; esac', 'case $v in (a|b)c )(git push);; esac', 'case $v in (a|b)c )git push;; esac',
+   'case $v in (a|b)c ){ git push; };; esac', 'case $v in (a|b)(c|d) )x=1 git push;; esac', 'case $v in a) ls;; (a|b)c )x=1 git push;; esac'].each do |cmd|
+    assert_includes every_call(cmd), 'git push', cmd
+  end
+  assert_match(/\Areboot/, every_call('(x=1; reboot )2>/dev/null').last)
+end
+
 def test_a_function_called_twice_is_seen_twice
   assert_equal [%w[gh pr close 5], %w[gh pr close 5]], typed_calls('f() { gh pr close 5; }; f; f', 'gh')
 end

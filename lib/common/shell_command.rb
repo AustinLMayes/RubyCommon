@@ -392,7 +392,7 @@ class ShellCommand
       raw_tokens.take((first_word(raw_tokens) || 0) + 1).sum { |t| t[/\A[({]*/].count('(') }.times { subshells << dir }
       opened = raw_tokens.first[GROUP_OPEN] || raw_tokens != typed_tokens
       last = closing_at(raw_tokens)
-      closes = ShellCommand.trailing_closes(raw_tokens[last])
+      closes = raw_tokens[-2].to_s.match?(/\A[({]*for\z/) && raw_tokens[-1].start_with?('((') ? 0 : ShellCommand.trailing_closes(raw_tokens[last])
       grouped = nest.positive? || subshells.any? || opened || closes.positive? || KEYWORDS.include?(raw_tokens.first)
       nest = [nest + nesting(raw_tokens), 0].max
       known = vars.dup
@@ -533,6 +533,7 @@ class ShellCommand
     cut = Tokenizer.new(name).first_close
     body = if name == 'function' || second == '()' then rest.drop(2)
            elsif second == ')' && last_word(rest.drop(2)) then rest.drop(2)
+           elsif second&.match?(/\A\)(?!\d+\z)[^)}]/) then [second.delete_prefix(')'), *rest.drop(2)]
            elsif cut && cut < name.length && name[cut] != ')' then [name[cut..], *rest.drop(1)]
            elsif cut == name.length && last_word(rest.drop(1)) then rest.drop(1)
            else return [head + rest, 0, false]
@@ -898,6 +899,7 @@ class ShellCommand
     PARENS = { '(' => 1, ')' => -1 }.freeze
     CASE_OPEN = /(?<![\w$-])case\s[^;\n]*?\sin\s/.freeze
     CASE_CLOSE = /(?<![\w-])esac(?!\w)/.freeze
+    MATH_HEADER = /\G(?<word>[({]*(?:for|while|until|if|elif))(?:[ \t]|\\\n)*(?=\(\()/.freeze
 
     def initialize(str, at = 0)
       @encoding = str.to_s.encoding
@@ -949,6 +951,8 @@ class ShellCommand
           read_comment(out)
           next
         end
+        next if command_next?(out.last) && read_header(out)
+
         tok = read_token
         out << tok unless tok.empty?
       end
@@ -956,6 +960,34 @@ class ShellCommand
     end
 
     private
+
+    def command_next?(before)
+      before.nil? || SEPARATORS.include?(before) || KEYWORDS.include?(before) || before.match?(/[(){}\]]\z/)
+    end
+
+    def read_header(out)
+      head = @s.match(MATH_HEADER, @i) or return
+      start = @i
+      @i = head.end(0)
+      unless (math = read_math)
+        @i = start
+        return
+      end
+      out << head[:word] << math
+      skip_blanks
+      out << "\n" unless @i >= @s.length || [';', '|', '&', "\n"].include?(@s[@i])
+      true
+    end
+
+    def read_math
+      buf = take(2)
+      depth = 2
+      while @i < @s.length && depth > 1
+        buf << (piece = read_piece(buf))
+        depth += PARENS.fetch(piece, 0)
+      end
+      buf << take(1) if depth == 1 && @s[@i] == ')'
+    end
 
     def read_comment(out)
       out << '#'
