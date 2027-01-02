@@ -910,6 +910,9 @@ class ShellCommand
     CASE_OPEN = /(?<![\w$-])case\s[^;\n]*?\sin\s/.freeze
     CASE_CLOSE = /(?<![\w-])esac(?!\w)/.freeze
     BLANK = /(?:[ \t]|\\\n)/.freeze
+    UNQUOTED_RUN = /\G(?:[^\\'"`$#\n]|\\\n)*(?:\$(?:\\\n)+)?/n.freeze
+    # zsh doesn't join an operator split over two lines, so `(\` then `(` is two subshells and not arithmetic.
+    SPLIT_LINE = /(?<split>(?<=[;&|<>()])(?:\\\n)+(?=[;&|<>()]))|\\\n/n.freeze
     MATH_HEADER = /\G(?<word>for|while|until|if|elif)#{BLANK}*(?=\(\()/.freeze
     LIST_HEADER = /\G(?<words>(?:#{LIST_OPEN.join('|')})#{BLANK}+\w+(?:#{BLANK}+(?!in\b)\w+)*)#{BLANK}*(?=\()/.freeze
     REPEAT_HEADER = /\Grepeat#{BLANK}+(?![\s;&|()<>#])/.freeze
@@ -924,6 +927,7 @@ class ShellCommand
       @s = str.to_s.b
       @i = at
       @unclosed = []
+      @joined = 0
     end
 
     def text(bytes) = bytes.force_encoding(@encoding)
@@ -971,12 +975,13 @@ class ShellCommand
     end
 
     def tokens
-      join_lines if @s.include?("\\\n")
       out = []
       scope = Scope.new
       while @i < @s.length
         skip_blanks
         break if @i >= @s.length
+
+        join_ahead
 
         if scope.over?(@s, @i)
           out << "\n"
@@ -1008,18 +1013,17 @@ class ShellCommand
 
     private
 
-    def join_lines
-      joined = ''.b
-      escaped = false
-      while @i < @s.length
-        comment = @s[@i] == '#' && !escaped && (joined.empty? || " \t\n;&|".include?(joined[-1]))
-        piece = comment ? take((@s.index("\n", @i) || @s.length) - @i) : read_piece(joined)
-        escaped = piece.start_with?('\\') unless piece.empty?
-        joined << piece
-      end
-      @s = joined
-      @i = 0
-      @unclosed = []
+    def join_ahead
+      return if @i < @joined
+
+      run = @s.match(UNQUOTED_RUN, @i)
+      @joined = run.end(0)
+      return unless run[0].include?("\\\n")
+
+      plain = run[0].gsub(SPLIT_LINE, '\k<split>')
+      @s = @s[0...@i] + plain + @s[@joined..]
+      @unclosed.map! { |at| at < @joined ? at : at - run[0].length + plain.length }
+      @joined = @i + plain.length
     end
 
     def read_header(out, scope)
@@ -1106,6 +1110,7 @@ class ShellCommand
       buf = +''
       depth = braces = 0
       while @i < @s.length
+        join_ahead
         c = @s[@i]
         break if [' ', "\t", ';', '|', '&', "\n"].include?(c) &&
                  !(c == '&' && buf.match?(/\A(?:\d*[<>]+)?\z/)) && !(c == '|' && buf.match?(/\A(?:\d*>>?&?|&>>?)\z/))

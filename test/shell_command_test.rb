@@ -1153,7 +1153,13 @@ def test_a_keyword_beside_or_across_a_joined_line_is_still_seen
    "if [[ -n '' ]] { ls } else\\\n { git push; }", "if [[ -n '' ]] { ls } els\\\ne { git push; }", "if [[ -n a ]] then\\\n git push; fi",
    "if [[ -n a ]] th\\\nen git push; fi", "for x (a) d\\\no git push; done", "rep\\\neat 1 git push", "fo\\\nr x (a b) git push", "ti\\\nme ( git push )",
    "{ ls } al\\\n\\\nways { git push; }", "ls # a \\\n{ ls } al\\\nways { git push; }", "ls # it's\n{ ls } al\\\nways { git push; }",
-   "echo 'a\\\n' \\# {; { ls } al\\\nways { git push; }"].each do |cmd|
+   "echo 'a\\\n' \\# {; { ls } al\\\nways { git push; }", "{ ls $x}\\\n; git push", "case $v in $x)i\\\nf(git push) then ls; fi;; esac",
+   "for x (a)# c \\\ngit push", "for ((;;))# c \\\ndo git push; done", "if ((1))# c \\\nthen git push; fi",
+   "if (( #a > 0 )); then echo \"two\nlines\"; fi\n# note \\\ngit push", "if (\\\n(git push)\\\n); then ls; fi",
+   "while (\\\n\\\n(git push; false)\\\n); do :; done", "ls &\\\n> /dev/null git push", "echo $\\\n'it\\'s'\n{ ls } always\\\n { git push; }",
+   "echo $\\\n'a\\'b' # it's\\\ngit push", "# it's\n{ ls } al\\\nways { git push; }", "ls\n# it's\n{ ls } al\\\nways { git push; }",
+   "ls;# a \\\ngit push", "ls\t# a \\\ngit push", "ls &# a \\\ngit push", "echo a#; { ls } al\\\nways { git push; }",
+   "echo \\ #; { ls } al\\\nways { git push; }"].each do |cmd|
     assert_includes every_call(cmd), 'git push', cmd
   end
 end
