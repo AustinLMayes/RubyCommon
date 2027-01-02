@@ -1020,6 +1020,42 @@ def test_the_words_case_and_in_do_not_open_a_case
   assert_equal ['x=$(echo case y in z)', ';', 'git', 'push'], ShellCommand.new('x=$(echo case y in z); git push').tokens
 end
 
+def every_call(command)
+  seen = []
+  gits = ShellCommand.new(command).git_invocations(dir: Dir.home, substitutions: true) { |words, *| seen << words.join(' ') }
+  seen.reject { |w| w == 'esac' } + gits.map { |g| "git #{g.sub}" }
+end
+
+def test_the_patterns_of_a_case_arm_are_not_commands
+  ['case $f in a|init/*|b) ls;; esac', 'case $f in (a|init/*|b) ls;; esac', 'case $f in a | init/* | b ) ls;; esac', 'case $f in a|b)ls;; esac',
+   "case $f in\n  # a | b)\n  a|init/*)\n    ls ;;\nesac", '(case $f in a|b) ls;; esac)', 'if case $f in a|b) ls;; esac; then :; fi',
+   'case $f in "a)"|$(:)|b) ls;; esac', "case $f in init/* )\n  ls;; esac", 'case $f in a|@(b|c*)) ls;; esac',
+   '{ case $f in a|b) ls;; esac; }', 'case $f in ( a | b ) ls;; esac', ": #\ncase $f in a|b) ls;; esac", 'case $f in a|+(b)) ls;; esac',
+   'case $f in a(b(c))|d) ls;; esac', 'case $f in @(a|(b))|c) ls;; esac'].each do |cmd|
+    assert_equal ['ls'], every_call(cmd) - [':', 'fi'], cmd
+  end
+  [';;', ';&', ';;&', ';|'].each { |stop| assert_equal %w[ls pwd], every_call("case $f in a|b) ls#{stop} init/*|c) pwd;; esac"), stop }
+  assert_equal %w[ls pwd], every_call('case $f in a|b) case $g in c|d) ls;; e|f) pwd;; esac;; g|h) ;; esac')
+end
+
+def test_what_runs_around_a_case_pattern_is_still_seen
+  ['case $f in a|b) git push;; esac', 'case $f in a|b)git push;; esac', 'case $f in a|b) ls | git push;; esac', 'case $f in a|b) ls;; esac | git push',
+   'case $f in a|b) ls;; c|d) /x/gi* push | git push;; esac', 'case $f in a|$(git push)|b) ls;; esac', 'case $f in @(a|b)|c) git push;; esac',
+   '(echo case $f in a | git push )', '(echo; echo case x in a | git push )', '(x=1 case y in a | git push )', "echo # case x in\n(ls | git push )",
+   'for ((;;)) do ls | git push; done', 'case $f in a|b) ls;; esac | (ls | git push)', '(case $f in a|b) ls;; esac) | (ls | git push)',
+   'for ((;;)) do case $f in a|b) git push;; esac; done', 'for ((i=0;;i++)) { case $f in a|b) git push;; esac; }',
+   'case $f in c) for (( ; ; )) do case $f in a|b) git push;; esac; done;; esac', 'case $f in *.(rb|py)) case $g in a|b) git push;; esac;; esac',
+   'case $f in (a|b)) case $g in a|b) git push;; esac;; esac', 'case $f in *.(rb|py)) git push;; esac', 'case $f in a|(b|c)) git push;; esac',
+   '{case $f in a|b) git push;; esac }', '{case $f in a) git push;; esac }', '({case $f in a|b) git push;; esac})',
+   '{ case $f in a) ls;; esac} | (git push)','case $f in a) ls;; b | git push ) ls;; esac', 'case $f in a|@(b|c)) { case $f in d|e) git push;; esac; };; esac',"case $f in a|b) ls;; esac\n(ls | git push )"].each do |cmd|
+    assert_includes every_call(cmd), 'git push', cmd
+  end
+  assert_includes every_call('case $f in a|b) /usr/bin/gi* push;; esac'), '/usr/bin/gi* push'
+  ['{ case $f in a) ls;; esac} | (reboot)', 'case $f in a) ls;; esac | (reboot)', '(echo case x in a | reboot)'].each do |cmd|
+    assert_includes every_call(cmd), 'reboot', cmd
+  end
+end
+
 def test_a_function_called_twice_is_seen_twice
   assert_equal [%w[gh pr close 5], %w[gh pr close 5]], typed_calls('f() { gh pr close 5; }; f; f', 'gh')
 end

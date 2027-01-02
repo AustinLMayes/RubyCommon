@@ -276,7 +276,7 @@ class ShellCommand
   end
 
   def tokens
-    @tokens ||= Tokenizer.new(code).tokens
+    @tokens ||= join_patterns(Tokenizer.new(code).tokens)
   end
 
   def comments
@@ -466,6 +466,49 @@ class ShellCommand
     found + substituted(docs, [], dir == start ? start : nil, hops: hops, walk: walk, depth: depth, heredoc: true, &other)
   end
 
+  def join_patterns(toks)
+    return toks unless toks.any? { |t| t.end_with?('case') }
+
+    out = []
+    starts = true
+    arm = false
+    i = 0
+    while i < toks.length
+      tok = toks[i]
+      size = 1
+      pattern = nil
+      if tok == '#' then size = toks[i + 1] == "\n" ? 1 : 2
+      elsif arm && ["\n", '&', '|'].include?(tok) then nil
+      elsif arm
+        size = pattern_size(toks, i)
+        pattern = toks[i, size].join
+        starts = Tokenizer.new(pattern).first_close == pattern.length
+        arm = false
+      elsif SEPARATORS.include?(tok)
+        arm = out.last == ';' && [';', '&', '|'].include?(tok)
+        starts = true
+      elsif starts && tok.match?(/\A[({]*case\z/) && toks[i + 2] == 'in'
+        size = 3
+        arm = true
+      else starts &&= KEYWORDS.include?(tok) || tok.match?(/\A[({]+\z/)
+      end
+      out.concat(pattern ? [pattern] : toks[i, size])
+      i += size
+    end
+    out
+  end
+
+  def pattern_size(toks, from)
+    return 1 if toks[from].match?(/\Aesac[)}]*\z/)
+
+    stop = (from...toks.length).find { |i| toks[i] != '|' && SEPARATORS.include?(toks[i]) } || toks.length
+    close = Tokenizer.new(toks[from...stop].join).first_close or return 1
+
+    read = 0
+    words = toks[from...stop].take_while { |t| (read += t.length) - t.length < close }
+    words.each_cons(2).all? { |a, b| [a, b].include?('|') || a == '(' || b.start_with?(')') } ? words.length : 1
+  end
+
   def moved_dir(target, dir, walk)
     target.match?(Paths::UNKNOWABLE) || dir.nil? ? nil : Paths.canonical(target, base: dir, walk: walk)
   end
@@ -477,7 +520,7 @@ class ShellCommand
 
     head = toks.take(lead)
     rest = toks.drop(lead)
-    opens = rest.first[/\A\(+(?=case\z)/]
+    opens = rest.first[/\A[({]+(?=case\z)/]
     head, rest = [*head, opens], [rest.first.delete_prefix(opens), *rest.drop(1)] if opens
     name, second, third = rest
     if name == 'case' && third == 'in'
@@ -881,12 +924,13 @@ class ShellCommand
     end
 
     def first_close
-      depth = 0
+      opens = []
       buf = +''
       while @i < @s.length
+        glob = !buf.empty? && @s[@i, 2] != '()'
         buf << (piece = read_piece(buf))
-        depth += PARENS.fetch(piece, 0)
-        return text(@s[0...@i]).length if piece == ')' && depth <= 0
+        opens << glob if piece == '('
+        return text(@s[0...@i]).length if piece == ')' && !opens.pop && opens.empty?
       end
       nil
     end
