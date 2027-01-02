@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'minitest/autorun'
+require 'timeout'
 require 'tmpdir'
 require_relative '../lib/common/shell_command'
 
@@ -912,7 +913,7 @@ end
 
 def test_trailing_closes_counts_only_the_parens_that_close_a_subshell
   counts = { '"Fixed (see CI)")' => 1, '"a)"' => 0, "$'don\\'t')" => 1, "$'a)'" => 0, '$(ls))' => 1, '$(ls)' => 0, '<(ls))' => 1, '=(ls)' => 0,
-             '=(ls))' => 1, "'a)'))" => 2, '(ls)' => 1, 'f()' => 1, '"$(a ")")")' => 1, '${a:-)}' => 0, '`a)`' => 0, 'x\)' => 0, '' => 0 }
+             '=(ls))' => 1, "'a)'))" => 2, '(ls)' => 1, 'f()' => 1, '"$(a ")")")' => 1, '${a:-)}' => 0, '`a)`' => 0, 'x\)' => 0, 'a)b)' => 1, '' => 0 }
   counts.each { |word, count| assert_equal count, ShellCommand.trailing_closes(word), word }
 end
 
@@ -934,6 +935,107 @@ def test_a_command_in_a_function_or_a_case_arm_is_seen
       assert_equal [['push', %w[origin main]]], invocations(cmd, dir).map { |f| [f[:sub], f[:args]] }, cmd
     end
   end
+end
+
+def dirs(command, dir) = invocations(command, dir, substitutions: true).map { |f| [f[:sub], f[:dir]] }
+
+def test_a_function_body_runs_where_it_is_called
+  with_repo do |dir|
+    real = File.realpath(dir)
+    Dir.mktmpdir('elsewhere') do |other|
+      { "f() { cd #{dir}; }; git push" => [['push', other]], "f() {\n  cd #{dir}\n}\ngit push" => [['push', other]],
+        "function f { cd #{dir}; }; git push" => [['push', other]], "f() { git push; }; cd #{dir}; f" => [['push', real]],
+        "f() { cd #{dir}; }; f; git push" => [['push', real]], "f() { cd #{dir}; }; true && f; git push" => [['push', nil]],
+        "f() { (cd #{dir}; git push); }; f; git status" => [['push', real], ['status', other]],
+        "f() { git push; }; git checkout main && f" => [['checkout', other], ['push', other]],
+        "f() { git checkout main; }; git push; f; git push" => [['push', other], ['checkout', other], ['push', other]],
+        "f() { git push; }; x=$(cd #{dir}; f)" => [['push', real]], "f() { git push; }; g() { f; }; cd #{dir}; g" => [['push', real]],
+        "f() { git push; }" => [['push', other]], "f() { git push; }; cd #{dir}; $run" => [['push', nil]],
+        "f() { git push; }; (cd #{dir}; $run)" => [['push', nil]], "f() { git push; }; g() { cd #{dir}; }; g; $run" => [['push', nil]],
+        "f() { git push; f; }; f" => [['push', other]], "(f() { git push; }; cd #{dir}; f)" => [['push', real]] }.each do |cmd, expected|
+        assert_equal expected, dirs(cmd, other), cmd
+      end
+    end
+  end
+end
+
+def test_a_subshell_pops_only_what_it_opened
+  with_repo do |dir|
+    real = File.realpath(dir)
+    Dir.mktmpdir('elsewhere') do |other|
+      { "f() { (cd #{dir} && ls) }; f; git push" => [['push', other]], "f() { (cd #{dir} && ls -l) }; f; git push" => [['push', other]],
+        "{ (cd #{dir} && ls) }; git push" => [['push', other]], "{ (cd #{dir}; ls) 2>&1 }; git push" => [['push', other]],
+        "(cd #{dir}; case a in a) ;; esac; git push)" => [['push', real]], "(cd #{dir}; case a in\na)\nls;; esac; git push)" => [['push', real]],
+        "(cd #{dir}; case $x in (y|z) ls;; esac; ls); git push" => [['push', other]],
+        "(cd #{dir}; arr=(a b); git push)" => [['push', real]], "(cd #{dir}; arr=(a b)); git push" => [['push', other]] }.each do |cmd, expected|
+        assert_equal expected, dirs(cmd, other), cmd
+      end
+    end
+    ['{ (cd . && git push origin main) }', '{ git push origin main }', '{ git push origin main } 2>&1', 'if true; then { git push origin main; }; fi',
+     'if true; then f() { git push origin main; }; fi; f'].each do |cmd|
+      assert_equal [%w[origin main]], invocations(cmd, dir).map { |f| f[:args] }, cmd
+    end
+  end
+end
+
+def test_text_past_ascii_reads_the_same
+  word = %q("é $(echo "— 🤖; x" 'ü') — ")
+  assert_equal ['p', word, ';', 'é'], ShellCommand.new("p #{word}; é").tokens
+  assert_equal ['echo "— 🤖; x" \'ü\''], ShellCommand.substitutions(word)
+  assert_equal [Encoding::UTF_8], (ShellCommand.new(word).tokens + ShellCommand.substitutions(word)).map(&:encoding).uniq
+end
+
+def test_each_case_arm_starts_where_the_case_did
+  with_repo do |dir|
+    real = File.realpath(dir)
+    Dir.mktmpdir('elsewhere') do |other|
+      { "case $x in a) cd #{dir};; esac; git push" => [['push', nil]], "case $x in\n  a)\n    cd #{dir}\n    ;;\nesac\ngit push" => [['push', nil]],
+        "case $x in a) cd #{dir};; b) git push;; esac" => [['push', other]], "case $x in\n a)\n cd #{dir} ;;\n b)\n git push ;;\nesac" => [['push', other]],
+        "case $x in a) cd #{dir}; git push;; esac" => [['push', real]], "case $x in a) (cd #{dir}; ls);; esac; git push" => [['push', other]],
+        "case $x in a) ls;; esac; git push" => [['push', other]], "case $x in a) case $y in b) cd #{dir};; esac;; esac; git push" => [['push', nil]] }.each do |cmd, expected|
+        assert_equal expected, dirs(cmd, other), cmd
+      end
+    end
+  end
+end
+
+def test_the_rarer_function_and_case_spellings_are_seen
+  with_repo do |dir|
+    ['case x in a)git push origin main;; esac', 'f()git push origin main; f', 'f g() { git push origin main; }; g', 'function f g { git push origin main; }; f',
+     'echo $(case x in a) git push origin main;; esac)', 'echo "$(case $x in a) echo "it\'s";; esac)"; git push origin main', '(case $x in a) git push origin main;; esac)',
+     '() { git push origin main; }', "f()\n{\n  git push origin main\n}\nf", 'f() { git push origin main }; f', 'f() (git push origin main); f',
+     'f() { { git push origin main; }; }; f', 'if true; then f() { git push origin main; }; f; fi', 'echo $(( ##a )); git push origin main',
+     'n=$(( #a )) && git push origin main', %q(echo "${E:-'}"; git push origin main; echo 'x}'), %q(echo $'\UFFFFFFFF'; git push origin main)].each do |cmd|
+      assert_equal [['push', %w[origin main]]], invocations(cmd, dir, substitutions: true).map { |f| [f[:sub], f[:args]] }, cmd
+    end
+  end
+end
+
+def test_functions_that_nest_past_the_hops_are_given_up_on
+  found = invocations('a() { git push; }; b() { a; }; c() { b; }; c', Dir.home, hops: 2)
+  assert_includes found.map { |f| f[:unresolved] }, 'it nests shells or substitutions too deep to read'
+end
+
+def test_the_words_case_and_in_do_not_open_a_case
+  assert_equal ['x=$(echo case y in z)', ';', 'git', 'push'], ShellCommand.new('x=$(echo case y in z); git push').tokens
+end
+
+def test_a_function_called_twice_is_seen_twice
+  assert_equal [%w[gh pr close 5], %w[gh pr close 5]], typed_calls('f() { gh pr close 5; }; f; f', 'gh')
+end
+
+def test_a_comment_in_a_substitution_starts_only_at_a_word
+  ['x=$(echo a\ #b)', "x=$(ls;# don't\n)", 'x=$(echo a#b)'].each do |word|
+    assert_equal [word, ';', 'git', 'push'], ShellCommand.new("#{word}; git push").tokens, word
+  end
+end
+
+def test_quotes_that_never_close_stay_quick
+  Timeout.timeout(60) { ShellCommand.new("p #{'"$(' * 200}; git push").tokens }
+end
+
+def test_an_xargs_flag_bundle_keeps_the_directory_after_it
+  with_repo { |dir| assert_equal [File.realpath(dir)], invocations("echo x | xargs -tI {} env -C #{dir} git push origin {}", '/usr').map { |f| f[:dir] } }
 end
 
 def test_a_substitution_in_a_case_header_is_seen
@@ -963,7 +1065,7 @@ end
 
 def test_a_case_arm_does_not_vouch_for_a_variable
   with_repo do |dir|
-    ["case $x in a) W=#{dir};; esac; git -C $W merge x", "f() { W=#{dir}; }; git -C $W merge x"].each do |cmd|
+    ["case $x in a) W=#{dir};; esac; git -C $W merge x", "case $x in z) ls; W=#{dir};; esac; git -C $W merge x","f() { W=#{dir}; }; git -C $W merge x"].each do |cmd|
       refute_includes invocations(cmd, Dir.home).map { |i| i[:dir] }, File.realpath(dir), cmd
     end
   end
@@ -974,6 +1076,11 @@ def test_git_invocations_says_which_xargs_marker_reaches_a_command
   cmd = %q[echo 1 | xargs -0I{} sh -c 'say {}; (say $(say x))'; say '{}'; echo 1 | xargs sh -c 'say "$0"'; xargs -I A sh -c "bash -c 'say B'"]
   ShellCommand.new(cmd).git_invocations(dir: Dir.home, substitutions: true) { |words, _, _, _, marker| seen << marker if words.first == 'say' }
   assert_equal ['{}', '{}', '{}', nil, nil, 'A'], seen
+
+  seen.clear
+  ShellCommand.new(%q(xargs -I A sh -c "echo B | xargs -I B sh -c 'say A B'"; foo xargs -0i sh -c 'say {}'))
+              .git_invocations(dir: Dir.home) { |words, _, _, _, marker| seen << marker if words.first == 'say' }
+  assert_equal ['B', '{}'], seen
 end
 
 def test_xargs_flags_bundled_before_one_that_takes_a_value
@@ -986,7 +1093,8 @@ def test_xargs_flags_bundled_before_one_that_takes_a_value
 end
 
 def test_ansi_decode_reads_characters_past_ascii
-  { '\u2014' => '—', '\xe2\x80\x94' => '—', '\342\200\224' => '—', '\U0001F916' => '🤖', 'é\n' => "é\n", '\x67h' => 'gh', '\351' => '?' }.each do |typed, text|
+  { '\u2014' => '—', '\xe2\x80\x94' => '—', '\342\200\224' => '—', '\U0001F916' => '🤖', 'é\n' => "é\n", '\x67h' => 'gh', '\351' => '?',
+    '\547' => 'g' }.each do |typed, text|
     assert_equal text, ShellCommand.ansi_decode(typed), typed
   end
 end

@@ -75,6 +75,13 @@ class ShellCommand
   GitInvocation = Struct.new(:sub, :args, :raw_args, :dir, :overrides, :unresolved, :segment, :at, :cwd, :nested,
                              keyword_init: true)
 
+  CLOSING_BRACE = /\A\}+\)*\z/.freeze
+  ARRAY_OPEN = /\A[A-Za-z_]\w*\+?=\(/.freeze
+  FUNCTION_NAME =/\A[\w.:@+-]+\z/.freeze
+  FUNCTION_MARK = /\A([\w.:@+-]*)\(\)(.*)\z/m.freeze
+  Function = Struct.new(:text, :called, :running)
+  Arm = Struct.new(:dir, :moved, :level)
+
   attr_reader :raw, :heredocs
 
   def self.basename(tok)
@@ -121,6 +128,8 @@ class ShellCommand
   end
 
   def self.substitutions(text, heredoc: false)
+    encoding = text.encoding
+    text = text.b
     found = []
     single = double = false
     i = 0
@@ -145,7 +154,7 @@ class ShellCommand
       end
       i += 1
     end
-    found
+    found.map { |code| code.force_encoding(encoding) }
   end
 
   def self.ansi_decode(text)
@@ -234,6 +243,7 @@ class ShellCommand
     @raw = raw.to_s
     @heredocs = []
     @unterminated = false
+    @functions = {}
     @code = build_code
   end
 
@@ -346,19 +356,36 @@ class ShellCommand
 
   protected
 
+  attr_reader :left_in
+  attr_writer :functions
+
   def walk_git(dir, hops:, walk:, depth:, subs: false, &other)
     start = dir
     subshells = []
     pushed = []
     vars = {}
     nest = 0
-    tracking = tokens.none? { |t| t == 'function' || t.end_with?('()') }
-    found = segments.flat_map do |all_tokens, before, after|
+    arms = []
+    defined, steps = lift_functions
+    tracking = @functions.empty?
+    found = segments(steps).flat_map do |all_tokens, before, after|
       typed_tokens = all_tokens.take_while { |t| t != '#' }
       next [] if typed_tokens.empty?
 
+      raw_tokens, cases, pattern = without_header(typed_tokens)
+      lone = arms.any? && subshells.length == arms.last.level && typed_tokens.one? && typed_tokens.first.match?(/\A[^(].*\)\z/m) &&
+             !typed_tokens.first.start_with?('esac')
+      raw_tokens = [] if lone
+      pattern ||= lone
+      ends = typed_tokens.first.match?(/\Aesac\)*\z/)
+      if arms.any? && (pattern || ends)
+        arms.last.moved ||= dir != arms.last.dir
+        dir = arms.last.dir
+        subshells.pop while subshells.length > arms.last.level
+        dir = nil if ends && arms.pop.moved
+      end
       nested = subs ? substituted(typed_tokens.join(' '), typed_tokens, dir, hops: hops, walk: walk, depth: depth, &other) : []
-      raw_tokens, cases = without_header(typed_tokens)
+      cases.times { arms << Arm.new(dir, false, subshells.length + typed_tokens.first[/\A\(*/].length) }
       nest += cases
       next nested if raw_tokens.empty?
 
@@ -371,9 +398,10 @@ class ShellCommand
       known = vars.dup
       track_vars(vars, raw_tokens, tracking && !grouped && [nil, ';', "\n"].include?(before) && [nil, ';', "\n"].include?(after))
       toks = raw_tokens.dup
-      toks[0] = toks[0].sub(/\A(?:\(|\{(?![^{}\s]*(?:,|\.\.)[^{}\s]*\}))+/, '')
+      (0..(first_word(toks) || 0)).each { |i| toks[i] = toks[i].sub(GROUP_OPEN, '') }
       toks[last] = toks[last][0, toks[last].length - closes] if closes.positive?
-      toks[last] = '' if toks[last].match?(/\A\}+\z/)
+      (((last_word(raw_tokens) || -1) + 1)...toks.length).each { |i| toks[i] = '' if toks[i].match?(CLOSING_BRACE) }
+      closes = [closes - raw_tokens.count { |t| t.match?(ARRAY_OPEN) && !t.end_with?(')') }, 0].max
       toks = toks.reject(&:empty?).drop_while { |t| KEYWORDS.include?(t) }
       indexes = word_indexes(toks)
       bare = toks.values_at(*indexes)
@@ -397,8 +425,13 @@ class ShellCommand
                  target = name == 'popd' ? pushed.pop : cd_target(bare_words, dir, walk, known)
                  dir = unsure ? nil : target
                  []
-               elsif (name == 'eval' || code) && depth >= hops
+               elsif (name == 'eval' || code || callable?(words.first)) && depth >= hops
                  [too_deep(toks, here)]
+               elsif callable?(words.first)
+                 other&.call(words.map { |t| unquote(t) }, here, toks.map { |t| unquote(t) }, words)
+                 found_inner, left = run_function(@functions[words.first], here, hops: hops, walk: walk, depth: depth, subs: subs, &other)
+                 dir = unsure && left != dir ? nil : left
+                 found_inner
                elsif GIT_WORDS.include?(name)
                  moved = toks[0, word_at].any? { |t| t.match?(REPO_ENV) }
                  unresolved = 'a GIT_DIR / GIT_CONFIG style variable moves the repository this guard would read' if moved
@@ -407,20 +440,25 @@ class ShellCommand
                  resolve_git(words[1..], here, [], unresolved, hops: hops, walk: walk, depth: depth, site: site, typed: true,
                                                                subs: subs, vars: known, &other)
                elsif name == 'eval'
-                 inner = ShellCommand.new(words[1..].map { |t| unquote(t) }.join(' '))
+                 inner = reader(words[1..].map { |t| unquote(t) }.join(' '))
                  found_inner = inner.walk_git(here, hops: hops, walk: walk, depth: depth + 1, subs: subs, &other)
                  dir = nil if inner.moves?
                  found_inner
                elsif code
                  other&.call(words.map { |t| unquote(t) }, here, toks.map { |t| unquote(t) }, words) if shell_at&.positive?
                  fed = xargs_feeding(toks[0, word_at + shell_at.to_i], other)
-                 ShellCommand.new(unquote(code)).walk_git(here, hops: hops, walk: walk, depth: depth + 1, subs: subs, &fed)
+                 reader(unquote(code)).walk_git(here, hops: hops, walk: walk, depth: depth + 1, subs: subs, &fed)
                else
                  other&.call(words.map { |t| unquote(t) }, here, toks.map { |t| unquote(t) }, words)
                  []
                end
       closes.times { dir = subshells.pop if subshells.any? }
       result
+    end
+    @left_in = dir
+    unsure_of = dir != start || steps.any? { |t| %w[cd pushd popd].include?(t.sub(/\A[({]+/, '')) } ? nil : start
+    defined.reject(&:called).each do |function|
+      found += run_function(function, unsure_of, hops: hops, walk: walk, depth: depth, subs: subs, &other).first
     end
     return found unless subs
 
@@ -435,24 +473,35 @@ class ShellCommand
   def first_word(toks) = toks.index { |t| !KEYWORDS.include?(t) && !t.match?(/\A[({]+\z/) }
 
   def without_header(toks)
-    lead = first_word(toks) or return [toks, 0]
+    lead = first_word(toks) or return [toks, 0, false]
 
     head = toks.take(lead)
-    name, second, third = rest = toks.drop(lead)
-    cases = name == 'case' && third == 'in' ? 1 : 0
-    body = if cases == 1 then rest.drop(3)
-           elsif name == 'function' || second == '()' || (second == ')' && word_indexes(rest.drop(2)).any?) then rest.drop(2)
-           elsif name.match?(/\A[^\s'"$]+\(\)[({]+\z/) then [name[/[({]+\z/], *rest.drop(1)]
-           elsif ShellCommand.trailing_closes(name).positive? && word_indexes(rest.drop(1)).any? then rest.drop(1)
-           else return [toks, 0]
+    rest = toks.drop(lead)
+    opens = rest.first[/\A\(+(?=case\z)/]
+    head, rest = [*head, opens], [rest.first.delete_prefix(opens), *rest.drop(1)] if opens
+    name, second, third = rest
+    if name == 'case' && third == 'in'
+      arm = rest.drop(3)
+      arm = [] if arm.one? && Tokenizer.new(arm.first).first_close == arm.first.length
+      inner, cases, = without_header(arm)
+      return [head + inner, 1 + cases, false]
+    end
+
+    cut = Tokenizer.new(name).first_close
+    body = if name == 'function' || second == '()' then rest.drop(2)
+           elsif second == ')' && last_word(rest.drop(2)) then rest.drop(2)
+           elsif cut && cut < name.length && name[cut] != ')' then [name[cut..], *rest.drop(1)]
+           elsif cut == name.length && last_word(rest.drop(1)) then rest.drop(1)
+           else return [head + rest, 0, false]
            end
-    inner, more = without_header(body)
-    [head + inner, cases + more]
+    inner, cases, = without_header(body)
+    [head + inner, cases, true]
   end
 
+  def last_word(toks) = word_indexes(toks).reverse.find { |i| !toks[i].match?(CLOSING_BRACE) }
+
   def closing_at(toks)
-    at = toks.rindex { |t| ShellCommand.trailing_closes(t).positive? }
-    at && word_indexes(toks.drop(at + 1)).empty? ? at : toks.length - 1
+    ((last_word(toks) || 0)...toks.length).select { |i| ShellCommand.trailing_closes(toks[i]).positive? }.last || (toks.length - 1)
   end
 
   def xargs_marker_in(prefix)
@@ -473,11 +522,11 @@ class ShellCommand
     proc { |words, dir, segment, typed, inner| other.call(words, dir, segment, typed, inner || marker) }
   end
 
-  def segments
+  def segments(toks)
     out = []
     current = []
     before = nil
-    tokens.each do |tok|
+    toks.each do |tok|
       if !SEPARATORS.include?(tok)
         current << tok
       elsif current.any?
@@ -496,9 +545,87 @@ class ShellCommand
     ShellCommand.substitutions(text, heredoc: heredoc).flat_map do |code|
       next [too_deep(segment, dir)] if depth >= hops
 
-      ShellCommand.new(code).walk_git(dir, hops: hops, walk: walk, depth: depth + 1, subs: true, &other)
+      reader(code).walk_git(dir, hops: hops, walk: walk, depth: depth + 1, subs: true, &other)
     end
   end
+
+  def reader(code)
+    ShellCommand.new(code).tap { |inner| inner.functions = @functions }
+  end
+
+  def callable?(word) = @functions.key?(word) && !@functions[word].running
+
+  def run_function(function, dir, hops:, walk:, depth:, subs:, &other)
+    function.called = function.running = true
+    inner = reader(function.text)
+    [inner.walk_git(dir, hops: hops, walk: walk, depth: depth + 1, subs: subs, &other), inner.left_in]
+  ensure
+    function.running = false
+  end
+
+  def lift_functions
+    return [[], tokens] if tokens.none? { |t| t == 'function' || t.include?('()') }
+
+    defined = []
+    left = []
+    toks = tokens.dup
+    i = 0
+    while i < toks.length
+      starts = left.empty? || SEPARATORS.include?(left.last)
+      lead, names, rest, from = (function_header(toks, i) if starts)
+      next left << toks[(i += 1) - 1] unless names
+
+      rest.empty? ? from += 1 : toks[from] = rest
+      from += 1 while toks[from] == "\n"
+      body, over = function_body(toks, from)
+      defined << function = Function.new(body.join(' '))
+      names.each { |name| @functions[name] = function }
+      left.concat(lead)
+      left << ')' * over if over.positive?
+      i = from + body.length
+    end
+    [defined, left]
+  end
+
+  def line_end(toks, at) = (at...toks.length).find { |i| SEPARATORS.include?(toks[i]) } || toks.length
+
+  def function_header(toks, at)
+    line = toks[at...line_end(toks, at)]
+    lead = first_word(line) or return
+    opens = line[lead][/\A\(*/]
+    words = [line[lead].delete_prefix(opens), *line.drop(lead + 1)]
+    mark = words.index { |t| t.match?(FUNCTION_MARK) }
+    keyword = words.first == 'function'
+    mark ||= words.index('{') if keyword
+    return unless mark
+
+    name, rest = words[mark] == '{' ? ['', '{'] : words[mark].match(FUNCTION_MARK).captures
+    names = [*words.take(mark).drop(keyword ? 1 : 0), name].reject(&:empty?)
+    return if names.empty? || !names.all? { |t| t.match?(FUNCTION_NAME) }
+
+    [line.take(lead) + (opens.empty? ? [] : [opens]), names, rest, at + lead + mark]
+  end
+
+  def function_body(toks, from)
+    braces = toks[from].to_s.start_with?('{')
+    return [toks[from...line_end(toks, from)], 0] unless braces || toks[from].to_s.start_with?('(')
+
+    depth = 0
+    stop = (from...toks.length).find do |i|
+      next if i > from && toks[i - 1] == '#'
+
+      depth += braces ? brace_change(toks[i]) : toks[i][/\A\(*/].length - ShellCommand.trailing_closes(toks[i])
+      depth <= 0
+    end
+    return [toks.drop(from), 0] unless stop
+
+    body = toks[from..stop]
+    over = braces ? body.last[/\)*\z/].length : -depth
+    body[-1] = body.last[0, body.last.length - over]
+    [body, over]
+  end
+
+  def brace_change(tok) = tok.match?(/\A[({]+\z/) ? tok.count('{') : -tok[/\A\}*(?=\)*\z)/].to_s.length
 
   def resolve_git(args, dir, overrides, unresolved, hops:, walk:, depth:, site:, typed: false, subs: false, vars: {}, &other)
     indexes = typed ? word_indexes(args) : args.each_index.to_a
@@ -725,11 +852,18 @@ class ShellCommand
   end
 
   class Tokenizer
+    PARENS = { '(' => 1, ')' => -1 }.freeze
+    CASE_OPEN = /(?<![\w$-])case\s[^;\n]*?\sin\s/.freeze
+    CASE_CLOSE = /(?<![\w-])esac(?!\w)/.freeze
+
     def initialize(str, at = 0)
-      @s = str.to_s
+      @encoding = str.to_s.encoding
+      @s = str.to_s.b
       @i = at
       @unclosed = []
     end
+
+    def text(bytes) = bytes.force_encoding(@encoding)
 
     def subshell_end
       read_subshell
@@ -744,6 +878,17 @@ class ShellCommand
         count = piece == ')' ? count + 1 : 0
       end
       count
+    end
+
+    def first_close
+      depth = 0
+      buf = +''
+      while @i < @s.length
+        buf << (piece = read_piece(buf))
+        depth += PARENS.fetch(piece, 0)
+        return text(@s[0...@i]).length if piece == ')' && depth <= 0
+      end
+      nil
     end
 
     def tokens
@@ -763,7 +908,7 @@ class ShellCommand
         tok = read_token
         out << tok unless tok.empty?
       end
-      out
+      out.map { |tok| text(tok.dup) }
     end
 
     private
@@ -885,18 +1030,25 @@ class ShellCommand
       buf
     end
 
-    def read_subshell
+    def read_subshell(arms: true)
+      start = @i
       buf = take(2)
+      math = @s[start, 3] == '$(('
       depth = 1
       while @i < @s.length && depth.positive?
-        next buf << take((@s.index("\n", @i) || @s.length) - @i) if @s[@i] == '#' && buf.match?(/(?<!\\)[\s;|&]\z/)
+        next buf << take((@s.index("\n", @i) || @s.length) - @i) if !math && @s[@i] == '#' && buf.match?(/(?<!\\)[\s;|&]\z/)
 
         piece = read_piece(buf)
-        depth += { '(' => 1, ')' => -1 }.fetch(piece, 0)
+        depth += PARENS.fetch(piece, 0) unless piece == ')' && depth == 1 && arms && in_case?(buf)
         buf << piece
       end
       @closed = depth.zero?
-      buf
+      return buf if @closed || !arms || !in_case?(buf)
+
+      @i = start
+      read_subshell(arms: false)
     end
+
+    def in_case?(text) = text.scan(CASE_OPEN).length > text.scan(CASE_CLOSE).length
   end
 end
