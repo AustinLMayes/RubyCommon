@@ -352,10 +352,11 @@ class ShellCommand
     again.reject { |call| left.fetch(call, 0).positive? && left[call] -= 1 }
   end
 
-  # Right after an array's ) or a { zsh starts a new word, or a comment, where bash carries on with the same one, and !(a) is a glob in zsh but a subshell in bash
+  # Right after an array's ) or a { zsh starts a new word, or a comment, where bash carries on with the same one, and !(a) is a glob in zsh but a subshell in bash.
+  # Where an arm starts, bash reads `})` as a pattern and zsh as the end of the case.
   def two_readings?
     tokens
-    tokenizer.glued || code.match?(/=\([^()]*\)[^\s;&|()<>}"']|(?<!\$)\{#|!\([^#]*\)#/)
+    tokenizer.two_ways || code.match?(/=\([^()]*\)[^\s;&|()<>}"']|(?<!\$)\{#|!\([^#]*\)#/)
   end
 
   def moves?
@@ -979,16 +980,18 @@ class ShellCommand
     OPENER_WORD = /(?:#{(KEYWORDS | NEST_OPEN | %w[time]).join('|')})(?![^\s;&|()<>])/.freeze
     GLUED_OPENER = /\G(?:[({]+(?=#{OPENER_WORD})|(?:#{KEYWORDS.join('|')})(?=(?:\\\n)*\())/.freeze
     GLUED_ARM = /\G[({\s]*#{OPENER_WORD}/.freeze
+    ARMS_OPEN = /\G(?:\{|in(?![^\s;&|()<>]))/.freeze
+    CASE_END = /\G\}(?![^\s;&|)<>}])(?<pattern>#{BLANK}*(?:\)|\|(?!\|)))?/.freeze
     ALWAYS = /\Galways(?=\s*\{)/.freeze
     PREFIXES = /\G#{BLANK}*+(?![\s;&|)}#]|\z)/.freeze
     TIMED = /\Gtime(?:#{BLANK}+-p)?(?=#{BLANK}*\(|#{BLANK}+(?:\{|#{OPENER_WORD}))/.freeze
 
-    attr_reader :math_at, :glued
+    attr_reader :math_at, :two_ways
 
     def initialize(str, at = 0, zsh: false)
       @encoding = str.to_s.encoding
       @zsh = zsh
-      @glued = false
+      @two_ways = false
       @raw = @s = str.to_s.b
       @arrays = @raw.include?('=(')
       @i = at
@@ -1089,8 +1092,9 @@ class ShellCommand
           read_comment(out)
           next
         end
-        next if scope.starts && (read_header(out, scope) || read_opener(out, scope))
+        next if read_case_end(out, scope) || (scope.starts && (read_header(out, scope) || read_opener(out, scope)))
 
+        header = scope.case_header?
         tok, shape = read_token(scope)
         next if tok.empty?
 
@@ -1100,6 +1104,7 @@ class ShellCommand
           shape = rest
         end
         out << tok
+        next read_arms_open(out, scope) if header && scope.case_header?
         next unless scope.array_closed? && !tok.match?(ARRAY_OPEN) && @s.match?(PREFIXES, @i)
 
         scope.separator("\n")
@@ -1204,6 +1209,46 @@ class ShellCommand
       out << opener[0]
     end
 
+    # zsh takes `case x { a) ls;; }` for `case x in a) ls;; esac`, and mixes of the two, so both come out as in and esac
+    def read_arms_open(out, scope)
+      start = @i
+      comments = @comments.length
+      skipped = []
+      loop do
+        skip_blanks
+        if @s[@i] == '#'
+          read_comment(skipped)
+          skipped << "\n"
+        elsif ["\n", ';'].include?(@s[@i]) then @i += 1
+        else break
+        end
+      end
+      join_ahead
+      if (opened = @s.match(ARMS_OPEN, @i))
+        @i = opened.end(0)
+        scope.open_arms(braced: opened[0] == '{')
+        return out.push('in', *skipped)
+      end
+      scope.no_arms
+      @i = start
+      @comments = @comments.take(comments)
+    end
+
+    def read_case_end(out, scope)
+      close = @s.match(CASE_END, @i)
+      return unless close && scope.case_end?
+
+      if close[:pattern] && !scope.brace_case?
+        @two_ways = true
+        return unless @zsh
+      end
+      @i += 1
+      out << "\n" unless SEPARATORS.include?(out.last)
+      scope.separator("\n")
+      scope.read('esac')
+      out << 'esac'
+    end
+
     def read_comment(out = [])
       @comments << typed_at(@i) unless @frame
       out << '#'
@@ -1265,6 +1310,12 @@ class ShellCommand
       @arrays && (opens == 1 || piece == ')') && @s.match?(/\G[^\s;&|()<>}]/, @i) && (opens == 1 || probe.after(shape).ended_array)
     end
 
+    def closes_here?(buf, shape, probe)
+      return probe.after(shape).case_end? if buf.match?(/\A\}+\z/)
+
+      !probe.after(shape).in_pattern?
+    end
+
     def ends_frame?(shape, probe)
       if @frame.arms && probe.after(shape).in_arm? then @frame.armed = true
       elsif @frame.depth.zero? then @frame.over = true
@@ -1287,7 +1338,7 @@ class ShellCommand
                  !(c == '&' && buf.match?(/\A(?:\d*[<>]+)?\z/)) && !(c == '|' && buf.match?(/\A(?:\d*>>?&?|&>>?)\z/))
         break if ['<', '>'].include?(c) && @s[@i + 1] != '(' && !buf.match?(/\A(?:\d*|&)[<>]*\z/)
 
-        break if braced && braces.zero? && !buf.match?(/\A\}*\z/) && @s.match?(GLUED_CLOSE, @i)
+        break if braced && braces.zero? && !buf.empty? && @s.match?(GLUED_CLOSE, @i) && closes_here?(buf, shape, probe)
 
         break if comment_after?(shape, probe)
         break if @zsh && c == '#' && scope.starts && shape.match?(/\A[({]*\{\z/)
@@ -1305,7 +1356,7 @@ class ShellCommand
         buf << piece
         shape << mask(piece, opens)
         if glued_to_array?(piece, opens, shape, probe)
-          @glued = true
+          @two_ways = true
           break if @zsh
         end
 
@@ -1537,6 +1588,7 @@ class ShellCommand
   class Scope
     CONDITIONS = { 'if' => :condition, 'elif' => :condition, 'while' => :loop, 'until' => :loop }.freeze
     UNTIL_CLOSED = %i[condition loop header].freeze
+    CASES = %i[case brace_case].freeze
     AFTER_CLOSE = /\G(?:then|do|else|elif|always|#{NEST_CLOSE.join('|')})(?![^\s;&|()<>])/.freeze
     ENDED = /\G[;|&\n)}#]/.freeze
     REDIRECTED = /\G(?:&>|\d*[<>](?!\())/.freeze
@@ -1548,7 +1600,7 @@ class ShellCommand
     def initialize
       @open = []
       @starts = true
-      @closed = @testing = @target = @assigning = @into = @array = @declaring = @paren = false
+      @closed = @testing = @target = @assigning = @into = @array = @declaring = @paren = @new_arm = false
     end
 
     def initialize_copy(other)
@@ -1565,20 +1617,44 @@ class ShellCommand
     def globbing?(before)
       return false unless before == '|'
 
-      @testing || @open.last == :word || (@arm == :pattern && @open.last != :case)
+      @testing || @open.last == :word || (@arm == :pattern && !CASES.include?(@open.last))
     end
 
-    def in_case? = @open.include?(:case)
+    def in_case? = @open.intersect?(CASES)
 
-    def in_arm? = !@testing && @open.reverse_each.find { |o| ['(', :word, :array, :case].include?(o) } == :case
+    def in_arm? = !@testing && CASES.include?(@open.reverse_each.find { |o| ['(', :word, :array, *CASES].include?(o) })
+
+    def in_pattern? = @arm == :pattern
+
+    def case_header? = @arm == :header && @open.last == :case
+
+    def no_arms = @arm = nil
+
+    def open_arms(braced:)
+      @open[-1] = :brace_case if braced
+      read('in')
+      @arm = :pattern
+      @new_arm = true
+    end
+
+    def case_end?
+      return false if @testing || @arm == :header || (@arm == :pattern && !@new_arm)
+
+      brace_case? || (@new_arm && @open.last == :case)
+    end
+
+    def brace_case? = @open.reverse_each.find { |o| !UNTIL_CLOSED.include?(o) } == :brace_case
 
     def assigning? = @starts || @assigning
 
     def array_closed? = @array
 
     def separator(sep)
-      if sep == '|' && @arm == :grouped || @ended == ';' && sep != "\n" && @open.include?(:case) then @arm = :pattern
-      elsif @arm == :grouped then @arm = nil
+      if @ended == ';' && sep != "\n" && in_case?
+        @open = @open.take(@open.rindex { |o| CASES.include?(o) } + 1)
+        @arm = :pattern
+        @new_arm = true
+      elsif @arm == :grouped then @arm = sep == '|' ? :pattern : nil
       end
       @ended = sep
       @starts = true
@@ -1599,7 +1675,8 @@ class ShellCommand
     end
 
     def read(tok)
-      @paren = false
+      @starts ||= @new_arm && tok.match?(/\Aesac\)*\z/)
+      @paren = @new_arm = false
       @word_starts = true
       @ended = nil
       @arm = nil if @arm == :grouped && !tok.start_with?(')')
@@ -1628,9 +1705,9 @@ class ShellCommand
       @starts = @closed = true
     end
 
-    def braced? = @open.include?('{')
+    def braced? = @open.intersect?(['{', :brace_case])
 
-    def compound? = @open.intersect?([:case, *UNTIL_CLOSED])
+    def compound? = @open.intersect?([*CASES, *UNTIL_CLOSED])
 
     private
 
@@ -1657,7 +1734,6 @@ class ShellCommand
         @closed = true
         return read_brackets(part.delete_prefix(']]'), false)
       end
-      @arm = :pattern if @arm == :header && part == 'in'
       began = @starts
       if began
         opens = part[GROUP_OPEN].to_s
@@ -1683,7 +1759,7 @@ class ShellCommand
         @arm = :header
       when 'esac'
         @arm = nil
-        @closed = close(:case)
+        @closed = close(*CASES)
       when 'fi', 'done' then @closed = true
       when 'then' then @open.pop if @open.last == :condition
       when 'do' then @open.pop if %i[loop header].include?(@open.last)
@@ -1698,7 +1774,9 @@ class ShellCommand
 
       braces = 0
       last = nil
-      brackets(tok).each do |piece|
+      closing = tok[/[)}]*\z/].length
+      pieces = brackets(tok)
+      pieces.each_with_index do |piece, i|
         before = last
         last = piece
         @closed = false unless [')', '}'].include?(piece)
@@ -1720,6 +1798,7 @@ class ShellCommand
         when '{' then braces += 1
         when '}'
           next braces -= 1 if braces.positive?
+          next if i < pieces.length - closing
 
           @closed = !close('{').nil?
           @starts ||= @closed
@@ -1753,14 +1832,14 @@ class ShellCommand
 
     def pattern_paren(kind)
       if kind.nil? then @arm = nil
-      elsif %i[pattern grouped].include?(@arm) && @open.last == :case
+      elsif %i[pattern grouped].include?(@arm) && CASES.include?(@open.last)
         @arm = :grouped
         :pattern
       end
     end
 
     def close(*kinds)
-      at = @open.rindex { |o| kinds.include?(o) || o == :case }
+      at = @open.rindex { |o| kinds.include?(o) || CASES.include?(o) }
       return unless at && kinds.include?(@open[at])
 
       @open.slice!(at..).first

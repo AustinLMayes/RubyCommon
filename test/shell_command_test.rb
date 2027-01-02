@@ -1460,6 +1460,44 @@ def test_an_array_or_a_case_arm_leaves_the_directory_alone
   end
 end
 
+def test_a_case_in_zsh_braces_is_read_like_one_with_in_and_esac
+  ['case $v { a) git push;; }', 'case $v { (b) ls;; a|b) git push;; }', 'case $v {a) git push;; }', 'case $v { a) git push }', 'case $v { a) git push}', 'case $v { a)git push;;}',
+   'case $v { a) (git push)}', "case $v\n{ a) git push;; }", "case $v {\na) ls;;\nb) git push;;\n}", "case $v { # it's\na) git push;; }", "case $v # it's\n{ a) git push;; }",
+   'case $v { a) git push;; esac', 'case $v in a) git push;; }', 'case in { a) git push;; }', 'case { { a) git push;; }', 'case $v { (}) git push;; }', 'case $v { a) ls;; }(a)) git push;; }',
+   'case $v { a) echo {;; b) git push;; }', 'case $v { a) { echo }x; git push; };; }', 'case $v { a) case $w { b) ls;; c|d) git push;; };; }',
+   'if case $v { a) ls;; } then git push; fi', 'if case $v { a) ls;; } { git push; }', 'if case $v { } then git push; fi', 'while case $v { esac do git push; done',
+   'case $v { a) ls;; } | git push', '{ case $v { a) ls;;}}; git push', 'for i (1 2) case $v { a) git push;; }', 'f() { case $v { a) git push;; }; }; f',
+   'echo $(case $v { a) git push;; })', "echo \"$(case $v { a) echo \"it's\";; })\"; git push"].each do |cmd|
+    assert_equal ['push'], pushes(cmd), cmd
+  end
+  assert_equal %w[ls pwd], every_call('case $v { a|b) ls;; (c|d) pwd;; }')
+  assert_empty pushes('{ echo case x { a) git push; }')
+  assert_equal ['{', 'echo', 'case', 'x', '{', 'a', ';', '}'], ShellCommand.new('{ echo case x { a; }').tokens
+  assert_equal ['case', 'x', 'in', 'a)', 'ls', ';', ';', 'esac', ';', '{', 'pwd', ';', '}'], ShellCommand.new('case x in a) ls;; esac; { pwd; }').tokens
+end
+
+def test_the_directory_after_a_case_in_zsh_braces
+  { 'case $v { a) cd /usr;; b) git push;; }; git push' => ['/tmp', nil], 'case $v { a) cd /usr; git push;; }' => ['/usr'], 'case $v { a) ls;; }; git push' => ['/tmp'],
+    '(case $v { a) cd /usr;; }); git push' => ['/tmp'], 'case $v { a) (cd /usr; ls) }; git push' => ['/tmp'], '(cd /usr; case $v { a) ls;; }; git push); git push' => ['/usr', '/tmp'],
+    'case $v { a) case $w { b) cd /usr;; };; c) git push;; }; git push' => ['/tmp', nil] }.each do |cmd, dirs|
+    assert_equal dirs, ShellCommand.new(cmd).git_invocations(dir: '/tmp').map(&:dir), cmd
+  end
+end
+
+def test_a_case_with_no_arms_or_with_in_on_the_next_line_hides_nothing
+  ['if case x in esac then git push; fi', "case $v\nin a) git push;; esac", "case $v\n\nin\na|b) git push;; esac", "case $v # it's\nin a) git push;; esac", 'case in in a) git push;; esac',
+   'case { in a) git push;; esac', 'case x in }) git push;; esac', '(case x in a) ls;; }); git push', 'case x in a) ls;; } | while case y { b) ls;; } do git push; done'].each do |cmd|
+    assert_equal ['push'], pushes(cmd), cmd
+  end
+  assert_equal ["it's"], ShellCommand.new("case $v # it's\nin a) ls;; esac").comments
+end
+
+def test_an_arm_ends_what_was_opened_in_it
+  ['{ case $v in a ) if ls && ls; { ls | ls;} ;; (a|b) pwd ;; esac; }', 'case $v in a) while ls; { ls } ;; (a|b) pwd;; esac', 'case $v { a) if ls; { ls } ;; (a|b) pwd;; }'].each do |cmd|
+    assert_equal %w[ls pwd], every_call(cmd).uniq, cmd
+  end
+end
+
 def test_every_paren_that_closes_a_nested_subshell_is_read
   { '( (git push) )' => ['/tmp'], '{ ( (git push) ) && ls; }' => ['/tmp'], '(cd /usr; (git push) ); git push' => ['/usr', '/tmp'],
     '(cd /usr; a=(b c) ); git push' => ['/tmp'], '(cd /usr; for x (a b) ls); git push' => ['/tmp'], '(cd /usr; for x (a b); do git push; done)' => ['/usr'],
