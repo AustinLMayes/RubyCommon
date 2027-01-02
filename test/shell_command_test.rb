@@ -1350,7 +1350,11 @@ end
 
 def test_a_hash_in_a_glob_starts_no_comment_wherever_the_glob_is
   ['(a(b)#); git push', '(x=a(b|c)#); git push', '(>a(b)#); git push', '>a(#b) ; git push', '[[ a =~ ^(a|#) ]] && git push', 'if [[ a =~ ^(a|#) ]]; then git push; fi',
-   '[[ a == (a|#b) ]] && git push', '[[ a == @(a|#) ]] && git push', 'case a in (a|#b) git push;; esac', 'case a in b) ;; (a|#b) git push;; esac',
+   '[[ a == (a|#b) ]] && git push', '[[ a == @(a|#) ]] && git push', '[[ $l == (#b)(#i)foo* ]] && git push',
+   '[[ a == x(#b)(#i)y ]] && git push', '[[ (a == (#b)(#i)x) ]] && git push', '[[ a == (a|b)(c|#) ]] && git push', '[[ a =~ x|#|y ]] && git push', '[[ "fix #12" =~ (.*)(#[0-9]+) ]] && git push',
+   '[[ $t =~ ^(.*)(#[0-9]+)$ ]] && x=$(git push)', '[[ a == (#b)((#i)$(git push))* ]]', 'echo $[|(#x)+$(git push)]', 'echo $[ 2 # 1 ]; git push',
+   'case (#i)(a|(#i)$(git push)) in *) :;; esac', 'ls (#b)(#i)x; git push',
+   'f=x(#b)(#i)y; git push', 'case a in (#b)(#i)a) git push;; esac', 'case a in (a|#b) git push;; esac', 'case a in b) ;; (a|#b) git push;; esac',
    "ls (#i)a | cat <<E\nit's\nE\ngit push", "[[ a == (#i)a ]] && cat <<E\nit's\nE\ngit push"].each do |cmd|
     assert_equal ['push'], pushes(cmd), cmd
     assert_equal ['push'], pushes("echo $(#{cmd}\n)"), cmd
@@ -1411,6 +1415,19 @@ def test_a_comment_after_a_brace_is_read_as_zsh_and_as_bash
   ["{# it's\ngit push\n}", "f() {# don't\n  git push\n}\nf", "echo $({# it's\ngit push\n})", "({# it's\ngit push; })", '{#x; git push; }', 'echo {#x; git push'].each do |cmd|
     assert_includes pushes(cmd), 'push', cmd
   end
+end
+
+def test_a_negated_group_is_read_as_zsh_and_as_bash
+  ['!(a)# $(git push)', '!(a)#x; git push', '! !(a)# $(git push)', "!(ls)# it's\ngit push", '!(git push)', 'time !(a)# $(git push)', 'echo $(!(a)# $(git push))'].each do |cmd|
+    assert_includes pushes(cmd), 'push', cmd
+  end
+end
+
+def test_a_repeated_group_in_a_case_pattern_starts_no_comment
+  ['(a|b)(a)##', '(#i)(a)##', '*(N)(#i)#', 'x(a)(b)#', '(a|b)(c)##*(N)'].each do |pattern|
+    assert_equal ['push'], pushes("case a in #{pattern}) git push;; esac"), pattern
+  end
+  assert_equal ['push'], pushes("case a in (a)(ls)# it's\ngit push;; esac")
 end
 
 def test_a_glob_closes_no_subshell

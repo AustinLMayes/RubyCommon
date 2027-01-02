@@ -352,10 +352,10 @@ class ShellCommand
     again.reject { |call| left.fetch(call, 0).positive? && left[call] -= 1 }
   end
 
-  # Right after an array's ) or a { zsh starts a new word, or a comment, where bash carries on with the same one
+  # Right after an array's ) or a { zsh starts a new word, or a comment, where bash carries on with the same one, and !(a) is a glob in zsh but a subshell in bash
   def two_readings?
     tokens
-    tokenizer.glued || code.match?(/=\([^()]*\)[^\s;&|()<>}"']|(?<!\$)\{#/)
+    tokenizer.glued || code.match?(/=\([^()]*\)[^\s;&|()<>}"']|(?<!\$)\{#|!\([^#]*\)#/)
   end
 
   def moves?
@@ -1196,6 +1196,8 @@ class ShellCommand
         return out.concat(timed[0].split(/#{BLANK}+/), ["\n"])
       end
       opener = @s.match(GLUED_OPENER, @i) or return
+      return if @zsh && opener[0] == '!'
+
       @i = opener.end(0)
       scope.read(opener[0])
       @frame.depth += opener[0].count('(') if @frame
@@ -1364,6 +1366,7 @@ class ShellCommand
         if pair[1] == '(' && (pair[0] != '=' || before.match?(/\A[({]*\z/)) then read_subshell
         elsif pair == "$'" then read_ansi
         elsif pair == '${' then read_parameter
+        elsif pair == '$[' then @s.match?(/\G\$\[[^\]\n]*\]/, @i) ? read_bracket_math : take(1)
         else take(1)
         end
       else take(1)
@@ -1385,6 +1388,20 @@ class ShellCommand
       start = @i
       @i = (@s.index("'", @i + 1) || @s.length) + 1
       @s[start...@i]
+    end
+
+    def read_bracket_math
+      start = @i
+      buf = take(2)
+      depth = 1
+      while @i < @s.length && depth.positive?
+        buf << (piece = read_piece(buf))
+        depth += { '[' => 1, ']' => -1 }.fetch(piece, 0)
+      end
+      return buf if depth.zero?
+
+      @i = start
+      take(1)
     end
 
     def read_double
@@ -1547,9 +1564,8 @@ class ShellCommand
 
     def globbing?(before)
       return false unless before == '|'
-      return @tests.last == :glob if @testing
 
-      @open.last == :word || (@arm == :pattern && @open.last != :case)
+      @testing || @open.last == :word || (@arm == :pattern && @open.last != :case)
     end
 
     def in_case? = @open.include?(:case)
@@ -1584,6 +1600,7 @@ class ShellCommand
 
     def read(tok)
       @paren = false
+      @word_starts = true
       @ended = nil
       @arm = nil if @arm == :grouped && !tok.start_with?(')')
       @declaring ||= (assigning? || tok.include?(')')) && tok.match?(DECLARE)
@@ -1697,7 +1714,7 @@ class ShellCommand
           @ended_array = kind == :array
           @array = @ended_array && !@declaring
           @closed = kind == :array || kind == '(' || (began && before == '(')
-          pattern = !@arm.nil?
+          pattern = %i[pattern grouped].include?(@arm)
           @paren = pattern_paren(kind) || !(glob || @ended_array)
           @starts = true if pattern || !glob
         when '{' then braces += 1
@@ -1711,7 +1728,8 @@ class ShellCommand
     end
 
     def read_test(part)
-      lead = true
+      lead = @word_starts
+      @word_starts = false
       brackets(part).each do |piece|
         case piece
         when '('
@@ -1735,7 +1753,7 @@ class ShellCommand
 
     def pattern_paren(kind)
       if kind.nil? then @arm = nil
-      elsif @arm == :pattern && @open.last == :case
+      elsif %i[pattern grouped].include?(@arm) && @open.last == :case
         @arm = :grouped
         :pattern
       end
