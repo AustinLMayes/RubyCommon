@@ -1124,6 +1124,64 @@ def test_what_follows_a_bare_zsh_group_pattern_is_still_seen
   end
 end
 
+def test_what_is_attached_to_an_opener_or_a_keyword_is_still_seen
+  ['(if { git push; }; then ls; fi)', '(until ( git push 9 ); do ls; done)', '(if (git push); then ls; fi)', 'if true; then(git push); fi',
+   'if(git push); then ls; fi', 'while(git push); do ls; done', 'for x in a; do(git push); done', 'if true; then ls; else(git push); fi',
+   "if true; then\\\n(git push); fi", '!(git push)', 'case $v in a)for ((;;)) do git push; done;; esac', 'case $v in (a)for ((;;)) do git push; done;; esac',
+   'case $v in a)(for ((;;)) do git push; done);; esac', 'case $v in a)( case $v in b) git push;; esac );; esac', 'case $v in a)if(git push) then ls; fi;; esac',
+   'case $v in *)case $v in (a|b))git push;; esac;; esac', 'case $v in (a|b)c)case $v in a) git push;; esac;; esac', '{if true; then git push; fi}'].each do |cmd|
+    assert_includes every_call(cmd), 'git push', cmd
+  end
+  seen = []
+  ShellCommand.new('(if (c4); then ls; fi)').git_invocations(dir: '/tmp') { |words, *| seen << words.first }
+  assert_equal %w[c4 ls fi], seen
+end
+
+def test_the_zsh_always_repeat_and_list_forms_are_seen
+  ['{ ls; } always { git push; }', '{ ls } always { git push }', "{ ls; } always\n{ git push; }", '{ git push; } always { ls; }', 'repeat 1 git push',
+   'repeat 1 { git push }', 'repeat 1 (git push)', 'repeat 1(git push)', 'repeat 1 do git push; done', 'repeat $((1+1)) git push', 'repeat "1" git push',
+   'repeat 1 >/dev/null git push', 'repeat 1 repeat 2 git push', '(repeat 1 git push)', 'time repeat 1 git push', 'case $v in a)repeat 1 git push;; esac',
+   'for x (a b) { git push }', 'for x (a b) git push', 'for x (a b){ git push }', "for x (a\nb) git push", 'for x y (a b) git push', 'for x (a b) do git push; done',
+   'for x ($(git push)) ls', 'foreach x (a b) git push; end', 'select x (a b) git push', '{for x (a b) git push}', 'if (ls)for x (a b) git push',
+   "if if true; then ls; elif ls; repeat 2\ndo ls; done; then ls; fi (git push)"].each do |cmd|
+    assert_includes every_call(cmd), 'git push', cmd
+  end
+end
+
+def test_a_zsh_form_named_in_an_argument_stays_one_command
+  ['echo repeat 1 git push', 'echo always { git push }', 'echo for x (a b) git push', 'echo time { git push }', 'echo if(git push)'].each do |cmd|
+    assert_empty ShellCommand.new(cmd).git_invocations(dir: '/tmp'), cmd
+    assert_equal 1, ShellCommand.new(cmd).commands.length, cmd
+  end
+end
+
+def test_what_time_measures_is_still_seen
+  ['time ( git push )', 'time(git push)', 'time { git push; }', 'time -p { git push; }', 'time if git push; then ls; fi', 'time ! git push', '(time ( git push ) && ls)',
+   'time git push'].each do |cmd|
+    assert_includes every_call(cmd), 'git push', cmd
+  end
+end
+
+def test_a_brace_attached_to_the_last_word_closes_its_group
+  ['{ git push}', '{git push}', '({ git push})', 'f() { git push}; f', '{ { git push}}', '{ ls} always { git push}', '{ git push}; ls'].each do |cmd|
+    assert_includes every_call(cmd), 'git push', cmd
+  end
+  { '{ git push origin {a,b}}' => %w[origin {a,b}], '{ git push origin ${x}}' => %w[origin ${x}], '{ git push origin HEAD@{1}; }' => %w[origin HEAD@{1}],
+    'git push origin a}' => %w[origin a}], '{ git push origin "a}"; }' => %w[origin a}] }.each do |cmd, args|
+    assert_equal [args], ShellCommand.new(cmd).git_invocations(dir: '/tmp').map(&:args), cmd
+  end
+end
+
+def test_every_paren_that_closes_a_nested_subshell_is_read
+  { '( (git push) )' => ['/tmp'], '{ ( (git push) ) && ls; }' => ['/tmp'], '(cd /usr; (git push) ); git push' => ['/usr', '/tmp'],
+    '(cd /usr; a=(b c) ); git push' => ['/tmp'], '(cd /usr; for x (a b) ls); git push' => ['/tmp'], '(cd /usr; for x (a b); do git push; done)' => ['/usr'],
+    '(ls; (! ( ! git push ) ) )' => ['/tmp'], '{ (cd /usr; ls )}; git push' => ['/tmp'], 'repeat 1; do (ls && git push ) done' => ['/tmp'],
+    '(cd /usr; if true; then (case a in a) ls;; b) ls;; esac); git push; fi)' => ['/usr'] }.each do |cmd, expected|
+    found = ShellCommand.new(cmd).git_invocations(dir: '/tmp')
+    assert_equal expected.map { |dir| ['push', [], dir] }, found.map { |g| [g.sub, g.args, g.dir] }, cmd
+  end
+end
+
 def test_a_function_called_twice_is_seen_twice
   assert_equal [%w[gh pr close 5], %w[gh pr close 5]], typed_calls('f() { gh pr close 5; }; f; f', 'gh')
 end

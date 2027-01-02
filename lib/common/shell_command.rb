@@ -46,8 +46,9 @@ class ShellCommand
   ANSI_ESCAPES = { 'n' => "\n", 't' => "\t", 'r' => "\r", 'e' => "\e", 'a' => "\a", 'b' => "\b", 'f' => "\f", 'v' => "\v" }.freeze
   INLINE_CODE_FLAG = /\A-{1,2}(c|e|E|eval|command)\z/.freeze
   SHELL_CODE_FLAG = /\A-[a-zA-Z]*c[a-zA-Z]*\z/.freeze
-  NEST_OPEN = %w[if while until for case select].freeze
-  NEST_CLOSE = %w[fi done esac].freeze
+  LIST_OPEN = %w[for foreach select].freeze
+  NEST_OPEN = (%w[if while until case repeat] + LIST_OPEN).freeze
+  NEST_CLOSE = %w[fi done esac end].freeze
   GROUP_OPEN = /\A(?:\(|\{(?![^{}\s]*(?:,|\.\.)[^{}\s]*\}))+/.freeze
   VAR_ASSIGN = /\A(?<name>[A-Za-z_]\w*)=(?<value>.*)\z/m.freeze
   VAR_REF = /\A\$(?:\{(?<braced>[A-Za-z_]\w*)\}|(?<bare>[A-Za-z_]\w*)(?![\w\[:]))/.freeze
@@ -76,6 +77,7 @@ class ShellCommand
                              keyword_init: true)
 
   CLOSING_BRACE = /\A\}+\)*\z/.freeze
+  CLOSING = /\A[)}]+\z/.freeze
   ARRAY_OPEN = /\A[A-Za-z_]\w*\+?=\(/.freeze
   FUNCTION_NAME =/\A[\w.:@+-]+\z/.freeze
   FUNCTION_MARK = /\A([\w.:@+-]*)\(\)(.*)\z/m.freeze
@@ -385,21 +387,23 @@ class ShellCommand
         dir = nil if ends && arms.pop.moved
       end
       nested = subs ? substituted(typed_tokens.join(' '), typed_tokens, dir, hops: hops, walk: walk, depth: depth, &other) : []
-      cases.times { arms << Arm.new(dir, false, subshells.length + typed_tokens.first[/\A\(*/].length) }
+      around = typed_tokens.take_while { |t| t != 'case' }.grep(/\A[({]+\z/).join.count('(')
+      cases.times { arms << Arm.new(dir, false, subshells.length + around) }
       nest += cases
       next nested if raw_tokens.empty?
 
-      raw_tokens.take((first_word(raw_tokens) || 0) + 1).sum { |t| t[/\A[({]*/].count('(') }.times { subshells << dir }
+      lead = first_word(raw_tokens) || (raw_tokens.length - 1)
+      raw_tokens.take(lead + 1).sum { |t| t[/\A[({]*/].count('(') }.times { subshells << dir }
       opened = raw_tokens.first[GROUP_OPEN] || raw_tokens != typed_tokens
-      last = closing_at(raw_tokens)
-      closes = raw_tokens[-2].to_s.match?(/\A[({]*for\z/) && raw_tokens[-1].start_with?('((') ? 0 : ShellCommand.trailing_closes(raw_tokens[last])
+      closers = closers_in(raw_tokens)
+      closes = closers.values.sum
       grouped = nest.positive? || subshells.any? || opened || closes.positive? || KEYWORDS.include?(raw_tokens.first)
       nest = [nest + nesting(raw_tokens), 0].max
       known = vars.dup
       track_vars(vars, raw_tokens, tracking && !grouped && [nil, ';', "\n"].include?(before) && [nil, ';', "\n"].include?(after))
       toks = raw_tokens.dup
-      (0..(first_word(toks) || 0)).each { |i| toks[i] = toks[i].sub(GROUP_OPEN, '') }
-      toks[last] = toks[last][0, toks[last].length - closes] if closes.positive?
+      (0..lead).each { |i| toks[i] = toks[i].sub(GROUP_OPEN, '') }
+      closers.each { |i, count| toks[i] = toks[i][0, toks[i].length - count] }
       (((last_word(raw_tokens) || -1) + 1)...toks.length).each { |i| toks[i] = '' if toks[i].match?(CLOSING_BRACE) }
       closes = [closes - raw_tokens.count { |t| t.match?(ARRAY_OPEN) && !t.end_with?(')') }, 0].max
       toks = toks.reject(&:empty?).drop_while { |t| KEYWORDS.include?(t) }
@@ -544,10 +548,12 @@ class ShellCommand
     [head + inner, cases, true]
   end
 
-  def last_word(toks) = word_indexes(toks).reverse.find { |i| !toks[i].match?(CLOSING_BRACE) }
+  def last_word(toks) = word_indexes(toks).reverse.find { |i| !toks[i].match?(CLOSING) }
 
-  def closing_at(toks)
-    ((last_word(toks) || 0)...toks.length).select { |i| ShellCommand.trailing_closes(toks[i]).positive? }.last || (toks.length - 1)
+  def closers_in(toks)
+    return {} if LIST_OPEN.include?(toks[first_word(toks) || 0]) && toks.last.start_with?('(')
+
+    ((last_word(toks) || 0)...toks.length).to_h { |i| [i, ShellCommand.trailing_closes(toks[i])] }.select { |_, count| count.positive? }
   end
 
   def xargs_marker_in(prefix)
@@ -899,9 +905,19 @@ class ShellCommand
 
   class Tokenizer
     PARENS = { '(' => 1, ')' => -1 }.freeze
+    BRACES = { '{' => 1, '}' => -1 }.freeze
+    GLUED_CLOSE = /\G\}+\)*(?![^\s;&|])/.freeze
     CASE_OPEN = /(?<![\w$-])case\s[^;\n]*?\sin\s/.freeze
     CASE_CLOSE = /(?<![\w-])esac(?!\w)/.freeze
-    MATH_HEADER = /\G(?<word>[({]*(?:for|while|until|if|elif))(?:[ \t]|\\\n)*(?=\(\()/.freeze
+    BLANK = /(?:[ \t]|\\\n)/.freeze
+    MATH_HEADER = /\G(?<word>for|while|until|if|elif)#{BLANK}*(?=\(\()/.freeze
+    LIST_HEADER = /\G(?<words>(?:#{LIST_OPEN.join('|')})#{BLANK}+\w+(?:#{BLANK}+(?!in\b)\w+)*)#{BLANK}*(?=\()/.freeze
+    REPEAT_HEADER = /\Grepeat#{BLANK}+(?![\s;&|()<>#])/.freeze
+    OPENER_WORD = /(?:#{(KEYWORDS | NEST_OPEN | %w[time]).join('|')})(?![^\s;&|()<>])/.freeze
+    GLUED_OPENER = /\G(?:[({]+(?=#{OPENER_WORD})|(?:#{KEYWORDS.join('|')})(?=(?:\\\n)*\())/.freeze
+    GLUED_ARM = /\G[({\s]*#{OPENER_WORD}/.freeze
+    ALWAYS = /\Galways(?=\s*\{)/.freeze
+    TIMED = /\Gtime(?:#{BLANK}+-p)?(?=#{BLANK}*\(|#{BLANK}+(?:\{|#{OPENER_WORD}))/.freeze
 
     def initialize(str, at = 0)
       @encoding = str.to_s.encoding
@@ -961,7 +977,11 @@ class ShellCommand
         skip_blanks
         break if @i >= @s.length
 
-        out << "\n" if scope.over?(@s, @i)
+        if scope.over?(@s, @i)
+          out << "\n"
+          out << take(6) << "\n" if @s.match?(ALWAYS, @i)
+          skip_blanks
+        end
         if (sep = read_separator)
           scope.separator(sep)
           out << sep
@@ -971,9 +991,9 @@ class ShellCommand
           read_comment(out)
           next
         end
-        next if scope.starts && read_header(out, scope)
+        next if scope.starts && (read_header(out, scope) || read_opener(out, scope))
 
-        tok = read_token
+        tok = read_token(arms: scope.compound?, braced: scope.braced?)
         next if tok.empty?
 
         while (rest = scope.read(tok))
@@ -988,25 +1008,57 @@ class ShellCommand
     private
 
     def read_header(out, scope)
-      head = @s.match(MATH_HEADER, @i) or return
       start = @i
-      @i = head.end(0)
-      unless (math = read_math)
+      words = read_math_header(start) || read_list_header(start) || read_repeat_header(start)
+      unless words
         @i = start
         return
       end
-      scope.read_math(head[:word])
-      out << head[:word] << math
+      scope.read_header(words.first)
+      out.concat(words)
     end
 
-    def read_math
-      buf = take(2)
-      depth = 2
-      while @i < @s.length && depth > 1
+    def read_math_header(at)
+      head = @s.match(MATH_HEADER, at) or return
+      @i = head.end(0)
+      math = read_group(2)
+      [head[:word], math << take(1)] if math && @s[@i] == ')'
+    end
+
+    def read_list_header(at)
+      head = @s.match(LIST_HEADER, at) or return
+      @i = head.end(0)
+      list = read_group(1)
+      [*head[:words].split(/#{BLANK}+/), list] if list
+    end
+
+    def read_repeat_header(at)
+      head = @s.match(REPEAT_HEADER, at) or return
+      @i = head.end(0)
+      count = +''
+      count << read_piece(count) while @i < @s.length && !@s[@i].match?(/[\s;&|()<>]/)
+      ['repeat', count]
+    end
+
+    def read_group(opens)
+      buf = take(opens)
+      depth = opens
+      while @i < @s.length && depth >= opens
         buf << (piece = read_piece(buf))
         depth += PARENS.fetch(piece, 0)
       end
-      buf << take(1) if depth == 1 && @s[@i] == ')'
+      buf if depth < opens
+    end
+
+    def read_opener(out, scope)
+      if (timed = @s.match(TIMED, @i))
+        @i = timed.end(0)
+        return out.concat(timed[0].split(/#{BLANK}+/), ["\n"])
+      end
+      opener = @s.match(GLUED_OPENER, @i) or return
+      @i = opener.end(0)
+      scope.read(opener[0])
+      out << opener[0]
     end
 
     def read_comment(out)
@@ -1035,15 +1087,21 @@ class ShellCommand
       nil
     end
 
-    def read_token
+    def read_token(arms: false, braced: false)
       buf = +''
+      depth = braces = 0
       while @i < @s.length
         c = @s[@i]
         break if [' ', "\t", ';', '|', '&', "\n"].include?(c) &&
                  !(c == '&' && buf.match?(/\A(?:\d*[<>]+)?\z/)) && !(c == '|' && buf.match?(/\A(?:\d*>>?&?|&>>?)\z/))
         break if ['<', '>'].include?(c) && @s[@i + 1] != '(' && !buf.match?(/\A(?:\d*|&)[<>]*\z/)
 
-        buf << read_piece(buf)
+        break if braced && braces.zero? && !buf.match?(/\A\}*\z/) && @s.match?(GLUED_CLOSE, @i)
+
+        buf << (piece = read_piece(buf))
+        depth += PARENS.fetch(piece, 0)
+        braces += BRACES.fetch(piece, 0)
+        break if arms && piece == ')' && depth < (buf.start_with?('(') ? 1 : 0) && @s.match?(GLUED_ARM, @i)
       end
       buf
     end
@@ -1149,8 +1207,9 @@ class ShellCommand
   end
 
   class Scope
-    CONDITIONS = %w[if elif while until].freeze
-    AFTER_CLOSE = /\G(?:then|do|else|elif)(?![^\s;&|()<>])/.freeze
+    CONDITIONS = { 'if' => :condition, 'elif' => :condition, 'while' => :loop, 'until' => :loop }.freeze
+    UNTIL_CLOSED = %i[condition loop header].freeze
+    AFTER_CLOSE = /\G(?:then|do|else|elif|always|#{NEST_CLOSE.join('|')})(?![^\s;&|()<>])/.freeze
     ENDED = /\G[;|&\n)}#]/.freeze
     REDIRECTED = /\G(?:&>|\d*[<>](?!\())/.freeze
 
@@ -1165,6 +1224,7 @@ class ShellCommand
     def separator(sep)
       @starts = true
       @closed = @target = false
+      @open.pop if @open.last == :header
       @testing = false if [';', '&'].include?(sep)
     end
 
@@ -1172,7 +1232,7 @@ class ShellCommand
       return false if !@closed || @target || text.match?(REDIRECTED, at) || text.match?(ENDED, at)
 
       word = text.match?(AFTER_CLOSE, at)
-      return false unless word || @open.last == :condition
+      return false unless word || UNTIL_CLOSED.include?(@open.last)
 
       @open.pop unless word
       @closed = false
@@ -1195,11 +1255,15 @@ class ShellCommand
       nil
     end
 
-    def read_math(word)
+    def read_header(word)
       read(word)
-      @open << :condition if word.end_with?('for')
+      @open << :header unless CONDITIONS.key?(word)
       @starts = @closed = true
     end
+
+    def braced? = @open.include?('{')
+
+    def compound? = @open.intersect?([:case, *UNTIL_CLOSED])
 
     private
 
@@ -1233,8 +1297,9 @@ class ShellCommand
       when 'case' then @open << :case
       when 'esac' then @closed = close(:case)
       when 'fi', 'done' then @closed = true
-      when 'then', 'do' then @open.pop if @open.last == :condition
-      when *CONDITIONS then @open << :condition
+      when 'then' then @open.pop if @open.last == :condition
+      when 'do' then @open.pop if %i[loop header].include?(@open.last)
+      when *CONDITIONS.keys then @open << CONDITIONS[word]
       end
       @starts = !@testing && word != 'case'
       @closed || @testing || word == 'case' || word == 'time' || KEYWORDS.include?(word)
