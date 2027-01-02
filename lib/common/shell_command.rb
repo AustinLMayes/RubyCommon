@@ -24,6 +24,7 @@ class ShellCommand
 
   ENV_ASSIGN = /\A\w+=/.freeze
   XARGS = %w[xargs gxargs parallel].freeze
+  XARGS_SWITCHES = '[0oprtx]*'
   WRAPPERS = (%w[env sudo doas nohup timeout command stdbuf nice ionice time noglob exec caffeinate builtin coproc nocorrect] +
               XARGS).freeze
   WRAPPER_VALUE_FLAGS = {
@@ -85,12 +86,17 @@ class ShellCommand
   end
 
   def self.xargs_marker(flags, parallel: false)
-    i = flags.index { |t| %w[-I -J].include?(t) }
+    i = flags.index { |t| t.match?(/\A-#{XARGS_SWITCHES}[IJ]\z/) }
     return flags[i + 1] if i
-    return '{}' if flags.any? { |t| %w[-i --replace].include?(t) }
+    return '{}' if flags.any? { |t| t.match?(/\A(?:-#{XARGS_SWITCHES}i|--replace)\z/) }
 
-    found = flags.find { |t| t.match?(/\A-[IJi].|\A--replace=/) }&.sub(/\A-[IJi]|\A--replace=/, '')
+    found = flags.filter_map { |t| t[/\A(?:-#{XARGS_SWITCHES}[IJi]|--replace=)(.+)/m, 1] }.first
     found || ('{' if parallel)
+  end
+
+  def self.takes_value?(wrapper, flag)
+    flag = flag.sub(/\A-#{XARGS_SWITCHES}(?=.\z)/, '-') if XARGS.include?(wrapper)
+    WRAPPER_VALUE_FLAGS.fetch(wrapper, []).include?(flag)
   end
 
   def self.strip_prefix(tokens, flags: true)
@@ -99,7 +105,7 @@ class ShellCommand
     while i < tokens.length
       t = tokens[i]
       if WRAPPERS.include?(command_name(t)) then wrapper = command_name(t)
-      elsif flags && t.start_with?('-') then i += 1 if WRAPPER_VALUE_FLAGS.fetch(wrapper, []).include?(t)
+      elsif flags && t.start_with?('-') then i += 1 if takes_value?(wrapper, t)
       elsif !t.match?(ENV_ASSIGN) && !t.match?(DURATION) then break
       end
       i += 1
@@ -133,7 +139,7 @@ class ShellCommand
         found << text[(i + 1)...stop]
         i = stop
       elsif text[i, 2].match?(/\A[$<>]\(/) || (text[i, 2] == '=(' && (i.zero? || !text[i - 1].match?(/[\w\]+]/)))
-        stop = closing_paren(text, i + 2)
+        stop = Tokenizer.new(text, i).subshell_end
         found << text[(i + 2)...stop]
         i = stop
       end
@@ -142,58 +148,19 @@ class ShellCommand
     found
   end
 
-  def self.closing_paren(text, from)
-    depth = 1
-    quote = nil
-    i = from
-    while i < text.length
-      c = text[i]
-      if c == '\\' && quote != "'" then i += 1
-      elsif quote then quote = nil if c == quote
-      elsif ["'", '"'].include?(c) then quote = c
-      elsif c == '(' then depth += 1
-      elsif c == ')' && (depth -= 1).zero? then return i
-      end
-      i += 1
-    end
-    text.length
-  end
   def self.ansi_decode(text)
-    text.gsub(/\\(x\h{1,2}|u\h{1,4}|[0-7]{1,3}|.)/m) do
+    bytes = text.b.gsub(/\\(x\h{1,2}|u\h{1,4}|U\h{1,8}|[0-7]{1,3}|.)/mn) do
       e = Regexp.last_match(1)
-      if e.match?(/\A[xu]\h/) then (n = e[1..].hex) < 128 ? n.chr : '?'
-      elsif e.match?(/\A[0-7]/) then (n = e.oct) < 128 ? n.chr : '?'
-      else ANSI_ESCAPES.fetch(e, e)
+      if e.match?(/\A[uU]\h/) then [e[1..].hex.clamp(0, 0x10FFFF)].pack('U').b
+      elsif e.match?(/\Ax\h/) then e[1..].hex.chr.b
+      elsif e.match?(/\A[0-7]/) then (e.oct & 255).chr.b
+      else ANSI_ESCAPES.fetch(e, e).b
       end
     end
+    bytes.force_encoding(Encoding::UTF_8).scrub('?')
   end
 
-  def self.trailing_closes(tok)
-    count = depth = 0
-    quote = nil
-    i = 0
-    while i < tok.length
-      c = tok[i]
-      if quote.nil? && depth.zero? && c == ')'
-        count += 1
-        i += 1
-        next
-      end
-
-      count = 0
-      if quote == "'" then quote = nil if c == "'"
-      elsif c == '\\' then i += 1
-      elsif tok[i, 2].match?(/\A[$<>]\(/)
-        depth += 1
-        i += 1
-      elsif c == ')' then depth -= 1
-      elsif quote == '"' then quote = nil if c == '"'
-      elsif ["'", '"'].include?(c) then quote = c
-      end
-      i += 1
-    end
-    count
-  end
+  def self.trailing_closes(tok) = tok.end_with?(')') ? Tokenizer.new(tok).trailing_closes : 0
 
   def self.heredoc_scan_text(line)
     out = +''
@@ -244,7 +211,6 @@ class ShellCommand
     i += text[i] == '\\' ? 2 : 1 while i < text.length && text[i] != "'"
     i
   end
-  private_class_method :closing_paren
 
   def self.git_builtin?(sub)
     @git_builtins ||= Git.out(nil, '--list-cmds=builtins').to_s.split("\n")
@@ -371,7 +337,7 @@ class ShellCommand
         chdir = unquote(toks[i + 1].to_s)
         i += 1
       elsif wrapper == 'env' && t.match?(/\A-C./) then chdir = t[2..]
-      elsif WRAPPER_VALUE_FLAGS.fetch(wrapper, []).include?(t) then i += 1
+      elsif ShellCommand.takes_value?(wrapper, t) then i += 1
       end
       i += 1
     end
@@ -388,21 +354,26 @@ class ShellCommand
     nest = 0
     tracking = tokens.none? { |t| t == 'function' || t.end_with?('()') }
     found = segments.flat_map do |all_tokens, before, after|
-      raw_tokens = all_tokens.take_while { |t| t != '#' }
-      next [] if raw_tokens.empty?
+      typed_tokens = all_tokens.take_while { |t| t != '#' }
+      next [] if typed_tokens.empty?
 
-      raw_tokens.first[/\A[({]*/].count('(').times { subshells << dir }
-      opened = raw_tokens.first[GROUP_OPEN]
-      closes = ShellCommand.trailing_closes(raw_tokens.last)
+      nested = subs ? substituted(typed_tokens.join(' '), typed_tokens, dir, hops: hops, walk: walk, depth: depth, &other) : []
+      raw_tokens, cases = without_header(typed_tokens)
+      nest += cases
+      next nested if raw_tokens.empty?
+
+      raw_tokens.take((first_word(raw_tokens) || 0) + 1).sum { |t| t[/\A[({]*/].count('(') }.times { subshells << dir }
+      opened = raw_tokens.first[GROUP_OPEN] || raw_tokens != typed_tokens
+      last = closing_at(raw_tokens)
+      closes = ShellCommand.trailing_closes(raw_tokens[last])
       grouped = nest.positive? || subshells.any? || opened || closes.positive? || KEYWORDS.include?(raw_tokens.first)
       nest = [nest + nesting(raw_tokens), 0].max
       known = vars.dup
       track_vars(vars, raw_tokens, tracking && !grouped && [nil, ';', "\n"].include?(before) && [nil, ';', "\n"].include?(after))
-      nested = subs ? substituted(raw_tokens.join(' '), raw_tokens, dir, hops: hops, walk: walk, depth: depth, &other) : []
       toks = raw_tokens.dup
       toks[0] = toks[0].sub(/\A(?:\(|\{(?![^{}\s]*(?:,|\.\.)[^{}\s]*\}))+/, '')
-      toks[-1] = toks[-1][0, toks[-1].length - closes] if closes.positive?
-      toks[-1] = '' if toks[-1].match?(/\A\}+\z/)
+      toks[last] = toks[last][0, toks[last].length - closes] if closes.positive?
+      toks[last] = '' if toks[last].match?(/\A\}+\z/)
       toks = toks.reject(&:empty?).drop_while { |t| KEYWORDS.include?(t) }
       indexes = word_indexes(toks)
       bare = toks.values_at(*indexes)
@@ -442,7 +413,8 @@ class ShellCommand
                  found_inner
                elsif code
                  other&.call(words.map { |t| unquote(t) }, here, toks.map { |t| unquote(t) }, words) if shell_at&.positive?
-                 ShellCommand.new(unquote(code)).walk_git(here, hops: hops, walk: walk, depth: depth + 1, subs: subs, &other)
+                 fed = xargs_feeding(toks[0, word_at + shell_at.to_i], other)
+                 ShellCommand.new(unquote(code)).walk_git(here, hops: hops, walk: walk, depth: depth + 1, subs: subs, &fed)
                else
                  other&.call(words.map { |t| unquote(t) }, here, toks.map { |t| unquote(t) }, words)
                  []
@@ -460,13 +432,45 @@ class ShellCommand
     target.match?(Paths::UNKNOWABLE) || dir.nil? ? nil : Paths.canonical(target, base: dir, walk: walk)
   end
 
-  def xargs_fed(prefix, words)
-    at = prefix.index { |t| XARGS.include?(ShellCommand.command_name(unquote(t))) }
-    return unless at
+  def first_word(toks) = toks.index { |t| !KEYWORDS.include?(t) && !t.match?(/\A[({]+\z/) }
 
+  def without_header(toks)
+    lead = first_word(toks) or return [toks, 0]
+
+    head = toks.take(lead)
+    name, second, third = rest = toks.drop(lead)
+    cases = name == 'case' && third == 'in' ? 1 : 0
+    body = if cases == 1 then rest.drop(3)
+           elsif name == 'function' || second == '()' || (second == ')' && word_indexes(rest.drop(2)).any?) then rest.drop(2)
+           elsif name.match?(/\A[^\s'"$]+\(\)[({]+\z/) then [name[/[({]+\z/], *rest.drop(1)]
+           elsif ShellCommand.trailing_closes(name).positive? && word_indexes(rest.drop(1)).any? then rest.drop(1)
+           else return [toks, 0]
+           end
+    inner, more = without_header(body)
+    [head + inner, cases + more]
+  end
+
+  def closing_at(toks)
+    at = toks.rindex { |t| ShellCommand.trailing_closes(t).positive? }
+    at && word_indexes(toks.drop(at + 1)).empty? ? at : toks.length - 1
+  end
+
+  def xargs_marker_in(prefix)
+    at = prefix.index { |t| XARGS.include?(ShellCommand.command_name(unquote(t))) } or return
     parallel = ShellCommand.command_name(unquote(prefix[at])) == 'parallel'
-    marker = ShellCommand.xargs_marker(prefix[(at + 1)..].map { |t| unquote(t) }, parallel: parallel)
+    [parallel, ShellCommand.xargs_marker(prefix[(at + 1)..].map { |t| unquote(t) }, parallel: parallel)]
+  end
+
+  def xargs_fed(prefix, words)
+    parallel, marker = xargs_marker_in(prefix) || return
     'xargs adds arguments to it from stdin' if parallel || marker.nil? || words.any? { |w| unquote(w).include?(marker) }
+  end
+
+  def xargs_feeding(prefix, other)
+    _, marker = xargs_marker_in(prefix)
+    return other unless marker && other
+
+    proc { |words, dir, segment, typed, inner| other.call(words, dir, segment, typed, inner || marker) }
   end
 
   def segments
@@ -721,9 +725,25 @@ class ShellCommand
   end
 
   class Tokenizer
-    def initialize(str)
+    def initialize(str, at = 0)
       @s = str.to_s
-      @i = 0
+      @i = at
+      @unclosed = []
+    end
+
+    def subshell_end
+      read_subshell
+      @closed ? @i - 1 : @s.length
+    end
+
+    def trailing_closes
+      count = 0
+      buf = +''
+      while @i < @s.length
+        buf << (piece = read_piece(buf))
+        count = piece == ')' ? count + 1 : 0
+      end
+      count
     end
 
     def tokens
@@ -782,75 +802,70 @@ class ShellCommand
                  !(c == '&' && buf.match?(/\A(?:\d*[<>]+)?\z/)) && !(c == '|' && buf.match?(/\A(?:\d*>>?&?|&>>?)\z/))
         break if ['<', '>'].include?(c) && @s[@i + 1] != '(' && !buf.match?(/\A(?:\d*|&)[<>]*\z/)
 
-        case c
-        when "'" then buf << read_single
-        when '"', '`' then buf << read_double
-        when '\\'
-          if @s[@i + 1] == "\n"
-            @i += 2
-            next
-          end
-
-          buf << c
-          @i += 1
-          if @i < @s.length
-            buf << @s[@i]
-            @i += 1
-          end
-        when '$', '<', '>', '='
-          if @s[@i + 1] == '(' && (c != '=' || buf.match?(/\A[({]*\z/))
-            buf << read_subshell
-          elsif c == '$' && @s[@i + 1] == "'"
-            buf << read_ansi
-          elsif c == '$' && @s[@i + 1] == '{'
-            buf << read_parameter
-          else
-            buf << c
-            @i += 1
-          end
-        else
-          buf << c
-          @i += 1
-        end
+        buf << read_piece(buf)
       end
       buf
     end
 
+    def read_piece(before)
+      pair = @s[@i, 2]
+      case pair[0]
+      when "'" then read_single
+      when '"', '`' then read_double
+      when '\\' then read_escaped
+      when '$', '<', '>', '='
+        if pair[1] == '(' && (pair[0] != '=' || before.match?(/\A[({]*\z/)) then read_subshell
+        elsif pair == "$'" then read_ansi
+        elsif pair == '${' then read_parameter
+        else take(1)
+        end
+      else take(1)
+      end
+    end
+
+    def take(count)
+      piece = @s[@i, count]
+      @i += count
+      piece
+    end
+
+    def read_escaped
+      piece = take(2)
+      piece == "\\\n" ? '' : piece
+    end
+
     def read_single
-      buf = +@s[@i]
-      @i += 1
-      while @i < @s.length && @s[@i] != "'"
-        buf << @s[@i]
-        @i += 1
-      end
-      if @i < @s.length
-        buf << @s[@i]
-        @i += 1
-      end
-      buf
+      start = @i
+      @i = (@s.index("'", @i + 1) || @s.length) + 1
+      @s[start...@i]
     end
 
     def read_double
       close = @s[@i]
-      buf = close.dup
-      @i += 1
+      buf = take(1)
       while @i < @s.length && @s[@i] != close
-        if @s[@i] == '\\' && @s[@i + 1] == "\n"
-          @i += 2
-          next
-        elsif @s[@i] == '\\'
-          buf << @s[@i]
-          @i += 1
-          next if @i >= @s.length
-        end
-        buf << @s[@i]
-        @i += 1
+        buf << ((read_nested if close == '"') || (@s[@i] == '\\' ? read_escaped : take(1)))
       end
-      if @i < @s.length
-        buf << @s[@i]
-        @i += 1
-      end
+      @closed = @i < @s.length
+      buf << take(1) if @closed
       buf
+    end
+
+    def read_nested
+      start = @i
+      return if @unclosed.include?(start)
+
+      piece = case @s[@i, 2]
+              when '$(' then read_subshell
+              when '${' then read_parameter(quoted: true)
+              when /\A`/ then read_double
+              else return
+              end
+      return piece if @closed
+
+      @unclosed << start
+      @i = start
+      nil
     end
 
     def read_ansi
@@ -859,58 +874,28 @@ class ShellCommand
       @s[start...@i]
     end
 
-    def read_parameter
-      buf = +@s[@i, 2]
-      @i += 2
-      depth = 1
-      while @i < @s.length && depth.positive?
-        c = @s[@i]
-        case c
-        when "'" then buf << read_single
-        when '"', '`' then buf << read_double
-        when '$'
-          if @s[@i + 1] == '('
-            buf << read_subshell
-          elsif @s[@i + 1] == '{'
-            buf << read_parameter
-          else
-            buf << c
-            @i += 1
-          end
-        when '\\'
-          buf << @s[@i, 2]
-          @i += 2
-        else
-          depth -= 1 if c == '}'
-          buf << c
-          @i += 1
-        end
+    def read_parameter(quoted: false)
+      buf = take(2)
+      open = true
+      while @i < @s.length && open
+        open = @s[@i] != '}'
+        buf << (quoted && @s[@i] == "'" ? take(1) : read_piece(buf))
       end
+      @closed = !open
       buf
     end
 
     def read_subshell
-      buf = +@s[@i, 2]
-      @i += 2
+      buf = take(2)
       depth = 1
       while @i < @s.length && depth.positive?
-        c = @s[@i]
-        case c
-        when '('
-          depth += 1
-          buf << c
-          @i += 1
-        when ')'
-          depth -= 1
-          buf << c
-          @i += 1
-        when "'" then buf << read_single
-        when '"' then buf << read_double
-        else
-          buf << c
-          @i += 1
-        end
+        next buf << take((@s.index("\n", @i) || @s.length) - @i) if @s[@i] == '#' && buf.match?(/(?<!\\)[\s;|&]\z/)
+
+        piece = read_piece(buf)
+        depth += { '(' => 1, ')' => -1 }.fetch(piece, 0)
+        buf << piece
       end
+      @closed = depth.zero?
       buf
     end
   end

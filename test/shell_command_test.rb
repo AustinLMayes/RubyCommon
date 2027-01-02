@@ -878,6 +878,119 @@ def test_a_variable_the_command_cannot_vouch_for_stays_unknown
   end
 end
 
+def test_quotes_inside_a_quoted_substitution_do_not_end_the_word
+  words = <<~'WORDS'.lines(chomp: true) + [%("$(echo a # it's "x\n)")]
+    "Built $(date "+%Y-%m-%d %H:%M")"
+    "$(printf "docs: x; gh pr merge 1")"
+    "a `echo "b; c" ')'` d"
+    "${E:-"a; b"}"
+    "${E:-$(echo "} x; y")}"
+    "$(printf '%s' 'a"b; c')"
+    "$(echo \"a; b\")"
+    "$(echo `echo ")"`; ls)"
+    "$(echo "$(echo "a; )")" b)"
+    "${E:-it's}"
+    "a$(( (1+2)*3 ))b"
+    $(echo \" ; ls)
+    "don't $(echo "it's; ok")"
+    "$(echo $'a\'b; c')"
+  WORDS
+  words.each { |word| assert_equal ['p', word, ';', 'git', 'push'], ShellCommand.new("p #{word}; git push").tokens, word }
+end
+
+def test_a_quoted_substitution_that_never_closes_ends_at_the_quote
+  ['"$("', '"${"', '"`"', '"$(a ${b `c"', '"$(case x in a) echo "', '"$(echo it\'s)"', '"$(a # b)"'].each do |word|
+    assert_equal ['p', word, ';', 'git', 'push'], ShellCommand.new("p #{word}; git push").tokens, word
+  end
+  assert_equal 1, ShellCommand.new(%("#{'$(' * 400}")).tokens.length
+end
+
+def test_substitutions_reads_the_quotes_a_nested_one_starts_over
+  assert_equal ['echo "$(echo "a )b")" c'], ShellCommand.substitutions('"$(echo "$(echo "a )b")" c)" d')
+  assert_equal ['echo `echo ")"`'], ShellCommand.substitutions('$(echo `echo ")"`) d')
+end
+
+def test_trailing_closes_counts_only_the_parens_that_close_a_subshell
+  counts = { '"Fixed (see CI)")' => 1, '"a)"' => 0, "$'don\\'t')" => 1, "$'a)'" => 0, '$(ls))' => 1, '$(ls)' => 0, '<(ls))' => 1, '=(ls)' => 0,
+             '=(ls))' => 1, "'a)'))" => 2, '(ls)' => 1, 'f()' => 1, '"$(a ")")")' => 1, '${a:-)}' => 0, '`a)`' => 0, 'x\)' => 0, '' => 0 }
+  counts.each { |word, count| assert_equal count, ShellCommand.trailing_closes(word), word }
+end
+
+def typed_calls(command, name)
+  seen = []
+  ShellCommand.new(command).git_invocations(dir: Dir.home, substitutions: true) { |words, _, _, typed| seen << typed if words.first == name }
+  seen
+end
+
+def test_a_command_in_a_function_or_a_case_arm_is_seen
+  with_repo do |dir|
+    ['f() { git push origin main; }; f', 'f () { git push origin main; }', 'f(){ git push origin main; }', 'function f { git push origin main; }',
+     'function f() { git push origin main; }', 'f() (git push origin main)', 'f() { if true; then git push origin main; fi; }',
+     'case $x in a) git push origin main;; esac', 'case $x in (a) git push origin main;; esac', 'case "$x y" in "a b") git push origin main;; esac',
+     'case $x in z) ls;; a|b) git push origin main;; esac', 'case $x in a | b ) git push origin main;; esac', 'case $x in z) ls;; *) git push origin main; esac',
+     "case $x in\n  z) ls ;;\n  a|b) git push origin main ;;\nesac", 'case $x in a) case $y in b) git push origin main;; esac;; esac',
+     'if true; then case $x in a) git push origin main;; esac; fi', 'for i in 1; do case $i in 1) git push origin main;; esac; done',
+     'case $x in a) (cd /tmp && git push origin main);; esac'].each do |cmd|
+      assert_equal [['push', %w[origin main]]], invocations(cmd, dir).map { |f| [f[:sub], f[:args]] }, cmd
+    end
+  end
+end
+
+def test_a_substitution_in_a_case_header_is_seen
+  with_repo do |dir|
+    ["case $(git push) in\n  a) ls ;;\nesac", 'case $(git push) in a) ls;; esac', 'case "`git push`" in $(ls)) ls;; esac', 'case $x in $(git push)) ls;; esac'].each do |cmd|
+      assert_equal %w[push], invocations(cmd, dir, substitutions: true).map { |f| f[:sub] }, cmd
+    end
+  end
+end
+
+def test_a_subshell_closed_before_a_redirect_still_loses_its_paren
+  with_repo do |dir|
+    ['(cd . && git push origin main) 2>&1 | tail -3', '(git push origin main) >log', '(git push origin main) > log 2>&1', '(git push origin main > log)',
+     '(git push origin main > log) 2>&1'].each do |cmd|
+      assert_equal [%w[origin main]], invocations(cmd, dir).map { |f| f[:args] }, cmd
+    end
+    Dir.mktmpdir('elsewhere') do |other|
+      assert_equal [other], invocations("(cd #{dir}; ls) 2>&1; git status", other).map { |f| f[:dir] }
+      assert_equal [other], invocations("(cd #{dir} && echo \"a (b)\"); git status", other).map { |f| f[:dir] }
+      ["f() { (cd #{dir} && ls); git status; }", "{ (cd #{dir}; ls); git status; }", "if (cd #{dir}; ls); then git status; fi",
+       "case $x in a) (cd #{dir}; ls); git status;; esac"].each do |cmd|
+        assert_equal [other], invocations(cmd, other).map { |f| f[:dir] }, cmd
+      end
+    end
+  end
+end
+
+def test_a_case_arm_does_not_vouch_for_a_variable
+  with_repo do |dir|
+    ["case $x in a) W=#{dir};; esac; git -C $W merge x", "f() { W=#{dir}; }; git -C $W merge x"].each do |cmd|
+      refute_includes invocations(cmd, Dir.home).map { |i| i[:dir] }, File.realpath(dir), cmd
+    end
+  end
+end
+
+def test_git_invocations_says_which_xargs_marker_reaches_a_command
+  seen = []
+  cmd = %q[echo 1 | xargs -0I{} sh -c 'say {}; (say $(say x))'; say '{}'; echo 1 | xargs sh -c 'say "$0"'; xargs -I A sh -c "bash -c 'say B'"]
+  ShellCommand.new(cmd).git_invocations(dir: Dir.home, substitutions: true) { |words, _, _, _, marker| seen << marker if words.first == 'say' }
+  assert_equal ['{}', '{}', '{}', nil, nil, 'A'], seen
+end
+
+def test_xargs_flags_bundled_before_one_that_takes_a_value
+  assert_equal '{}', ShellCommand.xargs_marker(%w[-0I{}])
+  assert_equal 'N', ShellCommand.xargs_marker(%w[-0 -rtI N])
+  assert_equal %w[git push], ShellCommand.strip_prefix(%w[xargs -0I {} git push])
+  assert_equal %w[git push], ShellCommand.strip_prefix(%w[xargs -0n 1 git push])
+  assert_equal %w[git push], ShellCommand.strip_prefix(%w[xargs -0I{} git push])
+  assert_equal [%w[gh pr close {}]], typed_calls('echo 5 | xargs -0I {} gh pr close {}', 'gh')
+end
+
+def test_ansi_decode_reads_characters_past_ascii
+  { '\u2014' => '—', '\xe2\x80\x94' => '—', '\342\200\224' => '—', '\U0001F916' => '🤖', 'é\n' => "é\n", '\x67h' => 'gh', '\351' => '?' }.each do |typed, text|
+    assert_equal text, ShellCommand.ansi_decode(typed), typed
+  end
+end
+
 def test_an_ampersand_after_a_redirect_is_not_a_separator
   assert_equal [['git', 'merge', 'x', '2>&1'], %w[tail -5], ['echo', '>&2'], ['cat', '<&3']],
                ShellCommand.new('git merge x 2>&1 | tail -5; echo >&2; cat <&3').commands
