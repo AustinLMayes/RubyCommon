@@ -180,8 +180,8 @@ class ShellCommand
 
   def self.trailing_closes(tok) = tok.end_with?(')') ? Tokenizer.new(tok).trailing_closes : 0
 
-  def self.glob_flag?(line, at)
-    at.positive? && line[(at - 1)..].match?(/\A\(#[a-zA-Z][a-zA-Z\d,]*\)/) && !Tokenizer.new(line).comment_starts.include?(line[0...at].bytesize)
+  def self.glob_hash?(line, at)
+    at.positive? && ['(', '|'].include?(line[at - 1]) && line[0...at].count('`').even? && !Tokenizer.new(line).comment_starts.include?(line[0...at].bytesize)
   end
 
   def self.heredoc_scan_text(line)
@@ -208,7 +208,7 @@ class ShellCommand
         stop = (line.index(close, i + 2) || line.length) + close.length
         c = ' ' * (stop - i)
         i = stop - 1
-      elsif c == '#' && (i.zero? || line[i - 1].match?(/[ \t;&|()]/)) && !(stack.empty? && glob_flag?(line, i)) then break
+      elsif c == '#' && (i.zero? || line[i - 1].match?(/[ \t;&|()]/)) && !(stack.empty? && glob_hash?(line, i)) then break
       elsif c == "'" then stack << :single
       elsif c == '"' then stack << :double
       elsif c == '$' && line[i + 1] == "'"
@@ -337,10 +337,19 @@ class ShellCommand
   end
 
   def git_invocations(dir:, hops: 5, walk: false, substitutions: false, &other)
-    found = walk_git(dir, hops: hops, walk: walk, depth: 0, subs: substitutions, &other)
-    return found unless two_readings?
+    return walk_git(dir, hops: hops, walk: walk, depth: 0, subs: substitutions, &other) unless two_readings?
 
-    found + (ShellCommand.new(raw, zsh: true).walk_git(dir, hops: hops, walk: walk, depth: 0, subs: substitutions, &other) - found)
+    calls = []
+    again = []
+    found = walk_git(dir, hops: hops, walk: walk, depth: 0, subs: substitutions) { |*call| calls << call }
+    zsh = ShellCommand.new(raw, zsh: true).walk_git(dir, hops: hops, walk: walk, depth: 0, subs: substitutions) { |*call| again << call }
+    (calls + added(again, calls)).each { |call| other&.call(*call) }
+    found + added(zsh, found)
+  end
+
+  def added(again, before)
+    left = before.tally
+    again.reject { |call| left.fetch(call, 0).positive? && left[call] -= 1 }
   end
 
   # Right after an array's ) or a { zsh starts a new word, or a comment, where bash carries on with the same one
@@ -414,7 +423,7 @@ class ShellCommand
       next nested if raw_tokens.empty?
 
       lead = first_word(raw_tokens) || (raw_tokens.length - 1)
-      lead += 1 + (first_word(raw_tokens.drop(lead + 1)) || 0) if raw_tokens[lead] == 'coproc' && raw_tokens[lead + 1]&.start_with?('(', '{')
+      lead += 1 + (first_word(raw_tokens.drop(lead + 1)) || 0) if raw_tokens[lead] == 'coproc' && raw_tokens[lead + 1]&.start_with?('(')
       raw_tokens.take(lead + 1).sum { |t| t[/\A[({]*/].count('(') }.times { subshells << dir } if words_open.zero?
       opened = raw_tokens.first[GROUP_OPEN] || raw_tokens != typed_tokens
       closers = closers_in(raw_tokens)
@@ -1096,6 +1105,7 @@ class ShellCommand
         scope.separator("\n")
         out << "\n"
       end
+      @frame.armed &&= scope.in_case? if @frame
       out
     end
 
@@ -1541,6 +1551,8 @@ class ShellCommand
 
       @open.last == :word || (@arm == :pattern && @open.last != :case)
     end
+
+    def in_case? = @open.include?(:case)
 
     def in_arm? = !@testing && @open.reverse_each.find { |o| ['(', :word, :array, :case].include?(o) } == :case
 

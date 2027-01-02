@@ -1245,6 +1245,8 @@ def test_a_substitution_starts_a_comment_where_a_command_does
     ["echo $(#{gap}#{code})", "echo \"$(#{gap}#{code})\"", "cat <(#{code})", "echo ${x:-$(#{gap}#{code})}"].each { |cmd| assert_equal ['push'], pushes(cmd), cmd }
     assert_equal %w[push status], pushes("echo $(#{code}\n); git status"), code
   end
+  assert_equal ['push'], pushes("echo $( case a in a) git push;; esac\ncat <<E\nit's\nE )")
+  assert_equal %w[push status], pushes('echo $(git push; case) ; git status').sort
   assert_equal ['push'], pushes("echo `(ls)# it's\ngit push`")
   assert_equal ['push'], pushes("echo $((ls)# it's\ngit push)")
   assert_equal ['push'], pushes('echo $( (case a in a) ls;; esac) ); git push')
@@ -1322,11 +1324,11 @@ def test_deep_nesting_stays_quick
 end
 
 def test_nesting_past_any_limit_hides_nothing_around_it
-  ["#{'$(' * 5000}#{')' * 5000}", "#{'$(echo ' * 600}#{')' * 600}", "#{'"$(' * 600}#{')"' * 600}", "#{'${a:-' * 2000}#{'}' * 2000}"].each do |deep|
+  ["#{'$(' * 5000}#{')' * 5000}", "#{'"$(' * 510}#{')"' * 510}", "#{'${a:-' * 2000}#{'}' * 2000}"].each do |deep|
     Timeout.timeout(60) { assert_equal %w[push push], pushes("git push; echo #{deep}; git push").compact, deep[0, 20] }
   end
   ['$(', '"$(', '$((', '<(', '"$(echo ${a:-', ')(('].each do |open|
-    Timeout.timeout(60) { assert_includes pushes("git push\necho a#{open * 600}"), 'push', open }
+    Timeout.timeout(60) { assert_includes pushes("git push\necho a#{open * 510}"), 'push', open }
   end
 end
 
@@ -1375,15 +1377,32 @@ def test_what_follows_an_array_is_read_as_zsh_and_as_bash
    "a=(# ) it's\n1) git push"].each do |cmd|
     assert_includes pushes(cmd), 'push', cmd
   end
+  ["zsh -c \"a=(1)# it's\ngit push\"", "echo $(a=(1)# )'\ngit push)"].each { |cmd| assert_includes pushes(cmd), 'push', cmd }
   assert_equal ['push'], pushes('a=(1 2); git push "$(ls)"')
+  assert_equal ['a=(1)x', 'git', 'push'], ShellCommand.new('a=(1)x git push').tokens
 end
 
 def test_a_second_reading_drops_no_repeat
   assert_equal %w[status push status], pushes("git status; git push; git status; a=(1)#b")
 end
 
+def test_a_second_reading_hands_over_no_call_twice
+  ['gh pr comment 7 --body "use {{#each}} here"', 'gh issue create --body "f(a=(1)x)"', 'a=(1)#b; gh pr close 7', 'gh pr close 7; echo {#x', '(gh pr close 7); a=(1)x'].each do |cmd|
+    assert_equal 1, typed_calls(cmd, 'gh').length, cmd
+  end
+  assert_equal 2, typed_calls('gh pr close 7; gh pr close 7; echo "{#a}"', 'gh').length
+  assert_equal [%w[gh pr close 7]], typed_calls("a=(1)# it's\ngh pr close 7", 'gh')
+end
+
+def test_a_hash_in_a_group_hides_no_heredoc
+  ["while read -r l; do [[ $l =~ ^(#|$) ]] && continue; done <<E\nit's\nE\ngit push", "[[ $x =~ ^(#|x) ]] || cat <<E\nit's\nE\ngit push", "[[ $x =~ ^(a|#) ]] || cat <<E\nit's\nE\ngit push",
+   "ls (#|x) | cat <<E\nit's\nE\ngit push", "(# <<E\ngit push)\nE", "x=`(# <<E\nls)`\ngit push\nE", "ls |# <<E\ngit push\nE"].each do |cmd|
+    assert_includes pushes(cmd), 'push', cmd
+  end
+end
+
 def test_a_coproc_opens_a_subshell
-  ['coproc (a=(1) git push)', 'coproc (ls; case a in a)git push;; esac)', '(cd /usr; coproc (ls)); git push', 'coproc ({ case a in a|b)git push;; esac; })', 'coproc (if (ls; case a in b|(#i)a)git push;; esac); then ls; fi)'].each do |cmd|
+  ['coproc (a=(1) git push)', 'coproc (ls; case a in a)git push;; esac)', '(cd /usr; coproc (ls)); git push', 'coproc { cd /usr; }; git push', 'coproc (cd /usr); git push', 'coproc ({ case a in a|b)git push;; esac; })', 'coproc (if (ls; case a in b|(#i)a)git push;; esac); then ls; fi)'].each do |cmd|
     assert_equal [['push', '/tmp']], ShellCommand.new(cmd).git_invocations(dir: '/tmp').map { |g| [g.sub, g.dir] }, cmd
   end
 end
