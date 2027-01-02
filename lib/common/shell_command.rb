@@ -22,7 +22,7 @@ class ShellCommand
   # `g` is the zsh alias for git that the Bash tool's shell carries
   GIT_WORDS = %w[git g].freeze
 
-  ENV_ASSIGN = /\A\w+=/.freeze
+  ENV_ASSIGN = /\A\w+(?:\[.*?\])?\+?=/m.freeze
   XARGS = %w[xargs gxargs parallel].freeze
   XARGS_SWITCHES = '[0oprtx]*'
   WRAPPERS = (%w[env sudo doas nohup timeout command stdbuf nice ionice time noglob exec caffeinate builtin coproc nocorrect] +
@@ -78,7 +78,8 @@ class ShellCommand
 
   CLOSING_BRACE = /\A\}+\)*\z/.freeze
   CLOSING = /\A[)}]+\z/.freeze
-  ARRAY_OPEN = /\A[A-Za-z_]\w*\+?=\(/.freeze
+  ARRAY_NAME = /\A[({]*[A-Za-z_]\w*(?:\[.*?\])?\+?=/m.freeze
+  ARRAY_OPEN = /#{ARRAY_NAME}\(/.freeze
   FUNCTION_NAME =/\A[\w.:@+-]+\z/.freeze
   FUNCTION_MARK = /\A([\w.:@+-]*)\(\)(.*)\z/m.freeze
   Function = Struct.new(:text, :called, :running)
@@ -172,6 +173,8 @@ class ShellCommand
   end
 
   def self.trailing_closes(tok) = tok.end_with?(')') ? Tokenizer.new(tok).trailing_closes : 0
+
+  def self.open_array?(tok) = tok.match?(ARRAY_OPEN) && Tokenizer.new(tok).array_close.nil?
 
   def self.heredoc_scan_text(line)
     out = +''
@@ -366,7 +369,7 @@ class ShellCommand
     subshells = []
     pushed = []
     vars = {}
-    nest = 0
+    nest = arrays = 0
     arms = []
     defined, steps = lift_functions
     tracking = @functions.empty?
@@ -405,7 +408,10 @@ class ShellCommand
       (0..lead).each { |i| toks[i] = toks[i].sub(GROUP_OPEN, '') }
       closers.each { |i, count| toks[i] = toks[i][0, toks[i].length - count] }
       (((last_word(raw_tokens) || -1) + 1)...toks.length).each { |i| toks[i] = '' if toks[i].match?(CLOSING_BRACE) }
-      closes = [closes - raw_tokens.count { |t| t.match?(ARRAY_OPEN) && !t.end_with?(')') }, 0].max
+      arrays += raw_tokens.count { |t| ShellCommand.open_array?(t) }
+      ended = [arrays, closes].min
+      arrays -= ended
+      closes -= ended
       toks = toks.reject(&:empty?).drop_while { |t| KEYWORDS.include?(t) }
       indexes = word_indexes(toks)
       bare = toks.values_at(*indexes)
@@ -920,6 +926,7 @@ class ShellCommand
     GLUED_OPENER = /\G(?:[({]+(?=#{OPENER_WORD})|(?:#{KEYWORDS.join('|')})(?=(?:\\\n)*\())/.freeze
     GLUED_ARM = /\G[({\s]*#{OPENER_WORD}/.freeze
     ALWAYS = /\Galways(?=\s*\{)/.freeze
+    PREFIXES = /\G#{BLANK}*+(?![\s;&|)}#]|\z)/.freeze
     TIMED = /\Gtime(?:#{BLANK}+-p)?(?=#{BLANK}*\(|#{BLANK}+(?:\{|#{OPENER_WORD}))/.freeze
 
     def initialize(str, at = 0)
@@ -947,7 +954,17 @@ class ShellCommand
       out
     end
 
-    def trailing_closes = pieces.reverse.take_while { |piece| piece == ')' }.length
+    def trailing_closes
+      all = pieces
+      own = array_close(all) if @s.match?(ARRAY_OPEN)
+      all.drop(own ? own + 1 : 0).reverse.take_while { |piece| piece == ')' }.length
+    end
+
+    def array_close(all = pieces)
+      open = all.each_cons(2).find_index { |pair| pair == ['=', '('] } or return
+      depth = 0
+      ((open + 1)...all.length).find { |i| (depth += PARENS.fetch(all[i], 0)).zero? }
+    end
 
     def first_close
       opens = []
@@ -999,7 +1016,7 @@ class ShellCommand
         end
         next if scope.starts && (read_header(out, scope) || read_opener(out, scope))
 
-        tok = read_token(arms: scope.compound?, braced: scope.braced?)
+        tok = read_token(arms: scope.compound?, braced: scope.braced?, arrays: scope.assigning?)
         next if tok.empty?
 
         while (rest = scope.read(tok))
@@ -1007,6 +1024,10 @@ class ShellCommand
           tok = rest
         end
         out << tok
+        next unless scope.array_closed? && !tok.match?(ARRAY_OPEN) && @s.match?(PREFIXES, @i)
+
+        scope.separator("\n")
+        out << "\n"
       end
       out.map { |tok| text(tok.dup) }
     end
@@ -1106,7 +1127,28 @@ class ShellCommand
       nil
     end
 
-    def read_token(arms: false, braced: false)
+    def array_name?(buf, arrays:, arms:)
+      arm = buf[/\A.*\)/m] if arms
+      (arrays || arm) && buf.delete_prefix(arm.to_s)[ARRAY_NAME] == buf.delete_prefix(arm.to_s)
+    end
+
+    def read_array
+      start = @i
+      buf = take(1)
+      depth = 1
+      while @i < @s.length && depth.positive?
+        break if @s.match?(/\G[;&|\n]/, @i) || (@s[@i] == '#' && buf.match?(/(?:\A\(|\s)\z/))
+
+        buf << (piece = read_piece(buf))
+        depth += PARENS.fetch(piece, 0)
+      end
+      return buf if depth.zero? && @s.match?(PREFIXES, @i)
+
+      @i = start
+      nil
+    end
+
+    def read_token(arms: false, braced: false, arrays: false)
       buf = +''
       depth = braces = 0
       while @i < @s.length
@@ -1117,6 +1159,9 @@ class ShellCommand
         break if ['<', '>'].include?(c) && @s[@i + 1] != '(' && !buf.match?(/\A(?:\d*|&)[<>]*\z/)
 
         break if braced && braces.zero? && !buf.match?(/\A\}*\z/) && @s.match?(GLUED_CLOSE, @i)
+
+        array = read_array if c == '(' && array_name?(buf, arrays: arrays, arms: arms)
+        break buf << array if array
 
         buf << (piece = read_piece(buf))
         depth += PARENS.fetch(piece, 0)
@@ -1238,12 +1283,16 @@ class ShellCommand
     def initialize
       @open = []
       @starts = true
-      @closed = @testing = @target = false
+      @closed = @testing = @target = @assigning = @into = @array = false
     end
+
+    def assigning? = @starts || @assigning
+
+    def array_closed? = @array
 
     def separator(sep)
       @starts = true
-      @closed = @target = false
+      @closed = @target = @assigning = @into = @array = false
       @open.pop if @open.last == :header
       @testing = false if [';', '&'].include?(sep)
     end
@@ -1252,7 +1301,7 @@ class ShellCommand
       return false if !@closed || @target || text.match?(REDIRECTED, at) || text.match?(ENDED, at)
 
       word = text.match?(AFTER_CLOSE, at)
-      return false unless word || UNTIL_CLOSED.include?(@open.last)
+      return false unless word || (!@array && UNTIL_CLOSED.include?(@open.last))
 
       @open.pop unless word
       @closed = false
@@ -1260,8 +1309,11 @@ class ShellCommand
     end
 
     def read(tok)
+      @arrays = assigning?
+      @assigning = @arrays && (@into || redirect?(tok) || tok.match?(ARRAY_NAME))
+      @into = redirect?(tok) && tok[REDIRECT_OP] == tok
       if @closed && (@target || redirect?(tok))
-        @target = tok[REDIRECT_OP] == tok
+        @target = @into
         return
       end
       return read_part(tok) unless tok.include?(')')
@@ -1290,7 +1342,7 @@ class ShellCommand
     def redirect?(tok) = tok.match?(REDIRECT_OP) && !tok.match?(PROCESS_SUB)
 
     def read_part(part)
-      @closed = false
+      @closed = @array = false
       if @testing
         return unless part.match?(/\A\]\]\)?\z/)
 
@@ -1329,12 +1381,18 @@ class ShellCommand
       return unless tok.match?(/[(){}]/)
 
       braces = 0
+      last = nil
       Tokenizer.new(tok).pieces.each do |piece|
+        before = last
+        last = piece
         @closed = false unless [')', '}'].include?(piece)
+        @array = false
         case piece
-        when '(' then @open << (began ? '(' : :word)
+        when '(' then @open << (@arrays && before == '=' ? :array : (began ? '(' : :word))
         when ')'
-          @closed = close('(', :word) == '('
+          kind = close('(', :word, :array)
+          @array = kind == :array
+          @closed = @array || kind == '('
           @starts = true
         when '{' then braces += 1
         when '}'

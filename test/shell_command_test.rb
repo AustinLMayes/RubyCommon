@@ -1198,6 +1198,28 @@ def test_a_brace_attached_to_the_last_word_closes_its_group
   end
 end
 
+def test_what_runs_after_an_array_is_still_seen
+  ['a=(1 2) git push', 'a+=(1 2) git push', 'a[1]=(1 2) git push', 'a+=1 git push', 'a[1]=3 git push', 'a=( 1 2 ) git push', 'x=1 a=(1 2) git push',
+   '>x a=(1 2) git push', '> x a=(1 2) git push', 'a=(1 2) >x git push', 'a=(1 2) b=(3 4) c=5 git push', 'a=(1 2)git push', "a=(1 2) \\\ngit push", 'a=(if x) git push',
+   'a=(case x in) git push', 'a=(")" 2) git push', 'a=($(echo ")") 2) git push', 'a=(1 \) 2) git push', "a=(1\n2 3) git push", 'a=(a;b) git push',
+   '(a=(1 2) git push)', '{ a=(1 2) git push }', 'if true; then a=(1 2) git push; fi', 'if a=(1 2) git push; then ls; fi', 'case $v in a)a=(1 2) git push;; esac',
+   'f() { a=(1 2) git push; }; f', 'time a=(1 2) git push', 'ls | a=(1 2) git push', 'echo $(a=(1 2) git push)', "a=(\ngit push\n)\n\"${a[@]}\""].each do |cmd|
+    assert_includes every_call(cmd), 'git push', cmd
+  end
+  assert_equal ['a=(1 2)', 'git', 'push'], ShellCommand.new('a=(1 2) git push').tokens
+  ['GIT_DIR=/x a=(1 2) git push', 'if GIT_DIR=/x a=(1 2) git push; then ls; fi'].each do |cmd|
+    assert_match(/GIT_DIR/, ShellCommand.new(cmd).git_invocations(dir: '/tmp').first.unresolved, cmd)
+  end
+end
+
+def test_an_array_closes_no_subshell
+  ['a=(1)', 'a=()', 'a=(1 2)', 'a=(1 2) >x', 'a[1]=(1 2)', "a=(1\n2)", 'a=(1 2) b=(3)'].each do |array|
+    assert_equal %w[/usr /tmp], ShellCommand.new("(cd /usr; #{array}; git push); git push").git_invocations(dir: '/tmp').map(&:dir), array
+    assert_equal %w[/tmp], ShellCommand.new("(cd /usr; #{array}); git push").git_invocations(dir: '/tmp').map(&:dir), array
+  end
+  assert_equal %w[/usr], ShellCommand.new('(a=(1 2); cd /usr; git push)').git_invocations(dir: '/tmp').map(&:dir)
+end
+
 def test_every_paren_that_closes_a_nested_subshell_is_read
   { '( (git push) )' => ['/tmp'], '{ ( (git push) ) && ls; }' => ['/tmp'], '(cd /usr; (git push) ); git push' => ['/usr', '/tmp'],
     '(cd /usr; a=(b c) ); git push' => ['/tmp'], '(cd /usr; for x (a b) ls); git push' => ['/tmp'], '(cd /usr; for x (a b); do git push; done)' => ['/usr'],
